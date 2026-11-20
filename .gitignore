@@ -1,0 +1,9 @@
+.dart_tool/
+.dart_mutator/
+reports/
+example-scratch/
+pubspec.lock
+example/pubspec.lock
+example/.dart_tool/
+example/.dart_mutator/
+example/reports/

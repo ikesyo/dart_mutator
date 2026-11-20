@@ -1,0 +1,84 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+/// Status of a mutant after a test run (mutation-testing-elements names).
+enum MutantStatus { killed, survived, compileError }
+
+extension MutantStatusName on MutantStatus {
+  String get reportName => switch (this) {
+        MutantStatus.killed => 'Killed',
+        MutantStatus.survived => 'Survived',
+        MutantStatus.compileError => 'CompileError',
+      };
+  static MutantStatus fromReportName(String name) => switch (name) {
+        'Killed' => MutantStatus.killed,
+        'Survived' => MutantStatus.survived,
+        'CompileError' => MutantStatus.compileError,
+        _ => throw ArgumentError('unknown status $name'),
+      };
+}
+
+/// A single mutant.
+class Mutant {
+  Mutant({
+    required this.id,
+    required this.file,
+    required this.line,
+    required this.column,
+    required this.mutatorName,
+    required this.original,
+    required this.replacement,
+    required this.offset,
+    required this.length,
+    required this.endOffset,
+    required this.scopePath,
+    required this.astPath,
+    required this.functionHash,
+    required this.functionName,
+  });
+
+  /// Position-independent identity:
+  /// `scopePath | astPath | mutator | original -> replacement`.
+  /// Contains no line, column or absolute offset.
+  final String id;
+
+  /// Target-package-relative file path, using `/`.
+  final String file;
+  final int line;
+  final int column;
+  final String mutatorName;
+  final String original;
+  final String replacement;
+
+  /// Absolute (in-file) span of the text to replace. Used only to build the
+  /// mutated source, never for identity.
+  final int offset;
+  final int length;
+
+  /// End offset of the mutated node (for the report's end location).
+  final int endOffset;
+
+  /// e.g. `lib/pricing.dart::Pricing::discount` or
+  /// `lib/pricing.dart::discount` for a top-level function.
+  final String scopePath;
+
+  /// Stable structural path from the enclosing function node to the mutated
+  /// node: `FunctionDeclaration/BinaryExpression[0]/BinaryExpression[1]...`
+  /// Each index is the child's index among its parent's AST-node children.
+  final String astPath;
+
+  /// SHA-256 of the enclosing function's source text.
+  final String functionHash;
+
+  final String functionName;
+
+  String applyTo(String source) =>
+      source.replaceRange(offset, offset + length, replacement);
+
+  @override
+  String toString() => '$file:$line:$column $mutatorName $original -> '
+      '$replacement ($id)';
+}
+
+String sha256Hex(String input) => sha256.convert(utf8.encode(input)).toString();

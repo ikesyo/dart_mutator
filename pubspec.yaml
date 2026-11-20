@@ -1,0 +1,16 @@
+name: dart_mutator
+description: Prototype diff-driven mutation testing for Dart (mizchi/mutator style) - position-independent mutant identity and function-hash result reuse.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  analyzer: ^7.7.1
+  crypto: ^3.0.6
+  path: ^1.9.1
+
+dev_dependencies:
+  test: ^1.25.8
+  lints: ^5.1.1
