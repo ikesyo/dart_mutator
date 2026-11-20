@@ -11,6 +11,10 @@ or only implement coarsely:
 3. **Batch 1 additions:** baseline run, threshold gate, agent reporter,
    watch mode, and test-file selection via a static import graph with
    per-mutant cache granularity.
+4. **Batch 2 additions:** resolved types with type-aware
+   `MethodExpression` mutators, a pre-run analyzer compile check,
+   naive Flutter support (`flutter test`), a `select-tests`
+   subcommand, and `--kill-matrix`.
 
 Local prototype only; not published anywhere.
 
@@ -25,7 +29,9 @@ Local prototype only; not published anywhere.
 | Baseline (tests must pass before mutants mean anything) | Selected tests run once on the unmutated code whenever at least one mutant will be executed; failure aborts with exit code 4 (mirroring mutator) and no report is written. `--no-baseline` skips it |
 | Thresholds / quality gate | `--threshold-break <n>`: gate fails when the mutation score (killed / (killed + survived), CompileError excluded) is below `n` |
 | Agent reporter (`--reporter agent`) | JSONL survivor records for coding agents: mutant, enclosing function source, selected tests, and a mutator-derived fix hint |
-| Type-check / compile-error separation | Mutants whose test run fails with compiler output are classified `CompileError`, not `Killed` (heuristic below) |
+| Type-aware mutators | Mutants are generated from *resolved* units; `MethodExpression` swaps members (e.g. `round` -> `floor`) based on the receiver's static type |
+| Type-check / compile-error separation | A pre-run analyzer check classifies mutants that introduce new compile errors as `CompileError` *without* a test run (heuristic fallback below) |
+| Kill matrix / select-tests | `--kill-matrix` records the complete killedBy set per mutant and summarises useless/subsumed tests; `select-tests` ranks the tests a diff can break |
 | mutation-testing-elements report | Minimal schema v2 JSON at `reports/mutation/mutation.json` (or `--report`), now including `coveredBy` (selected test files) and `killedBy` per mutant |
 
 ### Deliberate differences from mutator
@@ -39,16 +45,20 @@ Local prototype only; not published anywhere.
 
 ## What is intentionally NOT done
 
-- **Per-test-case coverage** — selection is per test *file* (above).
+- **Per-test-case coverage** — selection is per test *file* (above),
+  and the kill matrix is per test file too.
 - **Weak mutation** (infection detection in a dry run).
 - **Mutation schemata** (compiling all mutants into the source once) —
   execution is the simple, correctness-first model: back up one file,
   write the mutant in place, run the selected tests, restore the file
   in a `finally` block.
-- **Flutter** — pure Dart target packages only.
-- **Resolved types** — mutant generation and the import graph use the
-  syntactic AST (`parseString` from package:analyzer) only.
-- No plugins, no kill-matrix / select-tests commands.
+- **Plugins** (custom mutators).
+- **Flutter, beyond the naive version** — a Flutter target is
+  detected and its tests run with `flutter test`, but this has only
+  been verified with a fake `flutter` executable (no Flutter SDK in
+  the development VM; see the Flutter section), and resolved types
+  for Flutter targets depend on the Flutter SDK's Dart, with the
+  syntactic fallback applying when resolution fails.
 
 ## Mutators
 
@@ -60,8 +70,114 @@ Syntactic, on `BinaryExpression` operators and boolean literals:
 - LogicalOperator: `&&` <-> `||`
 - BooleanLiteral: `true` <-> `false`
 
+Type-aware (`MethodExpression`), driven by the receiver's *static
+type* — only the exact `dart:core` element counts, so a member with
+the same name on a user-defined class is never mutated, and neither
+is a `dynamic` receiver:
+
+| receiver type | swaps |
+|---|---|
+| `num` / `int` / `double` | `round` -> `floor`, `round` -> `ceil`, `ceil` -> `floor`, `floor` -> `ceil`, `x.abs()` -> `x` (removal) |
+| `String` | `startsWith` <-> `endsWith`, `toUpperCase` <-> `toLowerCase`, `isEmpty` <-> `isNotEmpty` |
+| `Iterable` / `List` / `Set` | `first` <-> `last`, `isEmpty` <-> `isNotEmpty`, `any` <-> `every` |
+| `Map` | `containsKey` <-> `containsValue`, `isEmpty` <-> `isNotEmpty` |
+| `DateTime` | `isBefore` <-> `isAfter`, `add` <-> `subtract` |
+
 Generated files (`*.g.dart`, `*.freezed.dart`, `*.gr.dart`, `*.mocks.dart`,
 `*.gen.dart`) are skipped. Mutants outside any function/method are skipped.
+
+## Resolved types and the pre-run compile check
+
+Mutant generation for target lib files uses **resolved units**
+(`AnalysisContextCollection` over the target package root,
+`currentSession.getResolvedUnit`). The target must have been
+pub-get'ed (`.dart_tool/package_config.json` present); if resolution
+fails or the package config is missing, generation falls back to the
+syntactic AST, the run logs that clearly, typed mutators do not fire,
+and there is no pre-run check. Syntactic mutant IDs are identical
+under both paths (same scope/AST-path scheme), so caches stay valid.
+
+Before any test run, each mutant to be executed is **pre-checked**:
+the mutated file is written in place, the file is re-resolved
+(`changeFile` + `applyPendingFileChanges` on the same context — no
+fresh collection per mutant), and its severity-ERROR analysis errors
+are compared against the unmutated file's error set (multiset
+difference over error code + message; offsets excluded because
+mutants shift them). A mutant with *new* errors becomes
+`CompileError`, costs **no test run**, is excluded from the score,
+and the report carries the first new error as its `statusReason`.
+The file is always restored. A mutant the analyzer accepts is never
+flagged — it is judged by the tests, as before.
+
+Measured on this VM (example run below): **27.9 ms per pre-check**
+on average vs **1234 ms per selected-file test run** — about 44x
+cheaper. The first resolution of a run pays a one-off context setup
+cost (~4 s).
+
+## Flutter (naive)
+
+When the target's `pubspec.yaml` depends on `flutter:` from the SDK,
+the test command becomes `flutter test <selected files>` instead of
+`dart test <selected files>` (baseline included); mutant generation
+is unchanged. For Flutter targets the resolved-unit path needs the
+Flutter SDK's Dart — when it cannot resolve, the syntactic fallback
+applies.
+
+**Verification status:** there is no Flutter SDK in the development
+VM, so this is verified by unit tests (detection + command
+construction) and an end-to-end run against a fake `flutter`
+executable on PATH that logs its arguments and delegates to
+`dart test` on a dependency-stripped copy (real `dart test` refuses
+an unresolvable Flutter SDK dependency outright). That run invoked
+`flutter test` 31 times — 1 baseline with all 3 selected files, then
+one invocation per executed mutant with exactly its selected test
+file — and produced the same verdicts as the Dart run. **Real
+Flutter SDK verification is still pending.**
+
+## select-tests
+
+```
+dart_mutator select-tests <target> [--since <ref>] [--format files|json]
+```
+
+Ranks the test files a change can break, using the last run's report
+(or cache) plus the import graph:
+
+1. test files recorded as `killedBy` for mutants in the changed
+   functions, most kills first;
+2. other `coveredBy` test files of those mutants, then test files
+   the import graph selects for the changed lib files;
+3. changed test files themselves, and test files importing a
+   changed file.
+
+Without `--since`, the whole `lib/` is in scope. The default output
+is one file per line, ready for
+``dart test $(dart_mutator select-tests <target> --since main)``;
+`--format json` emits the groups with reasons and kill/cover counts.
+When no usable report/cache exists, the ranking falls back to the
+static import graph alone (groups 2/3 logic) and says so on stderr.
+
+## Kill matrix
+
+`--kill-matrix` runs each selected test file **separately** for each
+executed mutant, so `killedBy` becomes the *complete* set of files
+that kill the mutant on their own (file granularity, not test-case
+granularity). The text summary and the report's `killMatrix` field
+add:
+
+- **detects nothing** — test files that cover at least one mutant
+  but kill none;
+- **subsumed** — test files whose kill set is a strict subset of
+  another single file's (the largest such file is named);
+- **duplicates** — groups of test files with identical kill sets.
+
+Cache interaction: matrix-derived entries are stored as *complete*.
+A later normal run may reuse them (keeping the complete killedBy —
+never silently downgraded), while a matrix run does not reuse a
+normal run's Killed entries (their kill set is the combined-run set,
+not the complete one) and re-executes them; Survived and
+CompileError entries are complete by construction and are reused by
+both.
 
 ## Test-file selection (import graph)
 
@@ -143,6 +259,7 @@ files), `fallback`, `fix` (machine-readable kind) and `fixHint`:
 | ArithmeticOperator | `exact-value` | assert the exact computed value |
 | EqualityOperator | `equality-branch` | add a case for the equal/not-equal branch |
 | BooleanLiteral | `both-outcomes` | assert both true and false outcomes |
+| MethodExpression | `member-swap` | assert which member result is used (rounding direction, first vs last, before vs after, key vs value) |
 
 The final record is `{"type": "summary", "total": ..., "killed": ...,
 "survived": ..., "compileError": ..., "reused": ..., "executed": ...,
@@ -163,15 +280,20 @@ leaves every hash unchanged, while a real edit changes at least one.
 (Before this filter existed, one edit produced one extra all-reused
 rerun; now one edit produces exactly one rerun.)
 
-## Classification heuristic
+## Classification
 
-After running the selected tests on a mutated file:
+Mutants are classified first by the pre-run analyzer check (above):
+new compile errors → `CompileError`, no test run spent. The mutants
+that pass the check are judged by running the selected tests on the
+mutated file:
 
 - exit 0 → `Survived`
 - exit non-zero and output looks like a compile error → `CompileError`.
-  "Looks like" means the output contains `Compilation failed`,
-  `Failed to load`, or a line containing `Error:` — the markers `dart test`
-  prints when a mutant does not compile. Plain assertion failures from
+  This heuristic remains as a fallback (no resolution available, or
+  a failure the analyzer did not predict). "Looks like" means the
+  output contains `Compilation failed`, `Failed to load`, or a line
+  containing `Error:` — the markers the test command prints when a
+  mutant does not compile. Plain assertion failures from
   package:test do not contain these.
 - otherwise → `Killed`
 
@@ -184,8 +306,11 @@ dart run bin/dart_mutator.dart <target-package-dir> --force
 dart run bin/dart_mutator.dart <target-package-dir> --since HEAD
 dart run bin/dart_mutator.dart <target-package-dir> --threshold-break 80
 dart run bin/dart_mutator.dart <target-package-dir> --reporter agent
+dart run bin/dart_mutator.dart <target-package-dir> --kill-matrix
 dart run bin/dart_mutator.dart <target-package-dir> --watch
 dart run bin/dart_mutator.dart --dir <target-package-dir> --report out.json
+dart run bin/dart_mutator.dart select-tests <target-package-dir> --since HEAD
+dart run bin/dart_mutator.dart select-tests <target-package-dir> --since HEAD --format json
 ```
 
 The cache lives in `<target>/.dart_mutator/cache.json`.
@@ -193,23 +318,28 @@ The cache lives in `<target>/.dart_mutator/cache.json`.
 ## Layout
 
 ```
-bin/dart_mutator.dart     CLI (args, summaries, agent JSONL, watch mode)
+bin/dart_mutator.dart     CLI (args, summaries, agent JSONL, watch mode, select-tests)
 lib/src/mutant.dart       Mutant type, statuses, sha256 helper
-lib/src/generator.dart    AST mutant generation, scope/AST paths, function hash + source
+lib/src/generator.dart    AST mutant generation (syntactic + type-aware), scope/AST paths, function hash + source
+lib/src/resolver.dart     resolved units (AnalysisContextCollection) + pre-run compile check
+lib/src/target.dart       Flutter detection + test command construction
 lib/src/graph.dart        static import graph + test-file selection
+lib/src/select.dart       select-tests ranking (pure) + data loading
+lib/src/matrix.dart       kill-matrix summary computation (pure)
 lib/src/gate.dart         score / threshold / baseline decision logic
 lib/src/agent.dart        agent reporter records (JSONL)
 lib/src/differ.dart       unified-diff (-U0) parsing + `git diff` runner
-lib/src/cache.dart        result cache + selected-files hash
-lib/src/runner.dart       discovery, baseline, execution (in-place + restore), report builder
+lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness)
+lib/src/runner.dart       discovery, baseline, pre-check, execution (in-place + restore), report builder
 test/generator_test.dart  unit tests: generation, identity, diff, heuristic
 test/batch1_test.dart     unit tests: graph selection, gate, baseline decision, cache granularity, agent records
+test/batch2_test.dart     unit tests: flutter detection/command, ranking, matrix summary, cache completeness, typed mutators + pre-check on the example
 example/                  demo target package (see below)
 ```
 
 ## Demo: `example/`
 
-A small pricing package whose tests (24, all passing on the original
+A small pricing package whose tests (all passing on the original
 code) deliberately leave two gaps: the boundary value of
 `freeShipping` (`>=` -> `>` survives) and the mixed inputs of
 `promoEligible` (`||` -> `&&` survives). A second lib file,
@@ -217,6 +347,16 @@ code) deliberately leave two gaps: the boundary value of
 imports the other lib file, so test selection is observable in the
 run log (`lib/pricing.dart: selected tests: test/pricing_test.dart`,
 `lib/tax.dart: selected tests: test/tax_test.dart`).
+
+Batch 2 added `lib/stats.dart` (with `test/stats_test.dart`) for the
+typed mutators: rounding, `abs()`, `first`, `any`, `containsKey`,
+`isAfter`, `add`, `startsWith`, `toUpperCase` on core types. Its one
+deliberate survivor is the `abs()` removal in `magnitude` (only
+positive inputs are tested); its `productAsInt` (`int` `*` -> `/`)
+mutant is the pre-check's demonstration — a `double` returned as
+`int` does not compile. `stats.dart` also defines a user class
+`Counter` with `first`/`round()` members and a `dynamic` receiver
+function to prove same-named members are *not* mutated.
 
 ```sh
 cd example && dart pub get && cd ..
@@ -306,3 +446,90 @@ covered by unit tests and the unchanged identity scheme):
 
 Timings are from a shared, throttled VM where one `dart test`
 invocation costs a few seconds; treat them as relative, not absolute.
+
+## Measured results — batch 2 (2026-11-20, Dart SDK 3.13.3, this VM)
+
+Tool itself:
+
+- `dart test` — **36 tests, all passed** (21 pre-batch-2 + 15 new:
+  flutter detection/command, error-signature diff, select-tests
+  ranking, matrix summary, cache completeness, typed generation and
+  the pre-check against the example)
+- `dart analyze` — **No issues found**
+
+Demo on `example/` (31 mutants: 11 pricing, 4 tax, 16 stats — of
+which 13 are `MethodExpression` typed mutants):
+
+| run | total | killed | survived | compileError | reused | executed | prechecked | wall |
+|---|---|---|---|---|---|---|---|---|
+| 1st run (cold cache) | 31 | 27 | 3 | 1 | 0 | 30 | 1 | ~56 s |
+| 2nd run (immediate) | 31 | 27 | 3 | 1 | **31** | **0** | 1 | ~16 s (no test runs, no baseline) |
+
+Survivors: the two deliberate pricing gaps (unchanged from batch 1)
+plus the deliberate typed survivor `lib/stats.dart:24
+MethodExpression x.abs() -> x`. Score 90.0%, exit code 1.
+
+Pre-run compile check:
+
+- The `productAsInt` mutant (`int` `*` -> `/`) is classified
+  `CompileError` by the pre-check with **0 test executions** —
+  `executed` is 30, not 31, and the report's `statusReason` is
+  `CompileTimeErrorCode.RETURN_OF_INVALID_TYPE_FROM_FUNCTION: ...`.
+- All other 30 mutants passed the check and were judged by tests
+  (including compilable typed mutants such as `round` -> `floor`).
+- Cost: 31 mutants checked in 866 ms (**27.9 ms/mutant** average)
+  vs an average selected-file test run of **1234 ms** in the same
+  run — the check is ~44x cheaper than the test run it can replace.
+- A unit test asserts no typed mutant is generated for the example's
+  user-defined `Counter.first` / `Counter.round()` or for the
+  `dynamic` receiver in `dynFirst`.
+
+Batch 1 regression checks (all re-run for batch 2):
+
+- Pricing/tax verdicts unchanged (same killed/survived counts and
+  the same two survivors); second run reuses all 31.
+- Baseline: a scratch copy with a broken expectation aborts with
+  **exit code 4**, writes no report, and leaves all lib files
+  byte-identical (md5 verified).
+- Threshold: score is now 90.0%, so `--threshold-break 90` passes
+  and `--threshold-break 95` fails the gate (stderr
+  `QUALITY GATE FAILED`), as expected.
+- Agent reporter: 3 survivor JSONL records (the new one has
+  `fix: member-swap`) plus the summary record.
+- Cache granularity: appending a comment to `test/tax_test.dart` in
+  a scratch copy re-executes only the 4 tax mutants
+  (**reused 27 / executed 4**).
+
+Diff-driven + select-tests (git-initialised scratch copy, one-line
+edit parenthesising `bonusPoints`' return):
+
+- `dart_mutator <scratch> --since HEAD`: **1 mutant considered**,
+  executed 1, killed 1, exit 0.
+- `dart_mutator select-tests <scratch> --since HEAD`: outputs
+  exactly `test/pricing_test.dart` (group 1, kills 1, covers 1);
+  the tax and stats test files are excluded. `--format json` shows
+  `usedRunData: true` with the same single group-1 entry.
+
+Kill matrix (scratch copy of `example/` extended with two extra
+pricing test files asserting the same `applyDiscount` case and one
+deliberately weak tax test file that runs the code but asserts
+almost nothing; `--kill-matrix --force`, ~83 s):
+
+- Verdicts unchanged (27 killed / 3 survived / 1 compileError).
+- The `applyDiscount` `*` -> `/` mutant's `killedBy` is the complete
+  set `[test/pricing_test.dart, test/shared_kill_test.dart,
+  test/shared_kill2_test.dart]`; the `bulkTotal` `*` mutant's is
+  `[test/pricing_test.dart]` alone.
+- Summary: `detects nothing: test/weak_test.dart`; both shared files
+  are **subsumed** by `test/pricing_test.dart` and form a
+  **duplicates** pair. The same data appears in the report's
+  `killMatrix` field.
+- A second `--kill-matrix` run reuses all 31 results and reproduces
+  the same matrix summary from the cached complete kill sets.
+
+Flutter (fake executable, see the Flutter section): 31 logged
+invocations — `flutter test test/pricing_test.dart
+test/stats_test.dart test/tax_test.dart` once for the baseline, then
+`flutter test <one selected file>` per executed mutant (15 stats +
+11 pricing + 4 tax; the pre-checked CompileError mutant cost no
+invocation) — with the same verdicts as the Dart run (27/3/1).
