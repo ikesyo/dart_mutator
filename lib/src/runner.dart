@@ -17,6 +17,7 @@ import 'mutant.dart';
 import 'plugin.dart';
 import 'resolver.dart';
 import 'schemata.dart';
+import 'session_guard.dart';
 import 'schemata_session.dart';
 import 'target.dart';
 
@@ -317,6 +318,44 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 /// caller (see plugin.dart): each one proposes extra mutants per
 /// lib file, which then flow through every phase above unchanged.
 Future<RunSummary> runMutationTesting(
+  String targetDir, {
+  String? since,
+  bool force = false,
+  bool noBaseline = false,
+  bool killMatrix = false,
+  bool schemata = false,
+  bool weak = false,
+  bool coverage = false,
+  List<MutatorPlugin> plugins = const [],
+  void Function(String message)? log,
+}) async {
+  // Kill-residue protection (batch 6): claim the target before
+  // anything reads or rewrites it. A leftover session marker from
+  // a killed run is recovered (its files restored) here; a live
+  // owner's marker throws ConcurrentSessionException.
+  final guard = await SessionGuard.begin(
+    targetDir,
+    warn: (m) => log?.call(m),
+  );
+  try {
+    return await _runGuarded(
+      targetDir,
+      since: since,
+      force: force,
+      noBaseline: noBaseline,
+      killMatrix: killMatrix,
+      schemata: schemata,
+      weak: weak,
+      coverage: coverage,
+      plugins: plugins,
+      log: log,
+    );
+  } finally {
+    await guard.end();
+  }
+}
+
+Future<RunSummary> _runGuarded(
   String targetDir, {
   String? since,
   bool force = false,
@@ -1187,6 +1226,8 @@ Future<(MutantStatus, int)> _executeMutant(
 ) async {
   final file = File(p.join(targetDir, mutant.file));
   final sw = Stopwatch()..start();
+  final guard = SessionGuard.current;
+  guard?.protect(mutant.file, originalSource);
   try {
     await file.writeAsString(mutant.applyTo(originalSource));
     final (exitCode, output) = await _runTests(
@@ -1203,6 +1244,7 @@ Future<(MutantStatus, int)> _executeMutant(
   } finally {
     // Always restore, even if the test run or the write threw.
     await file.writeAsString(originalSource);
+    guard?.release(mutant.file);
   }
 }
 
@@ -1219,6 +1261,8 @@ Future<MutantResult> _executeMutantMatrix(
   final sw = Stopwatch()..start();
   final killedBy = <String>[];
   var compileError = false;
+  final guard = SessionGuard.current;
+  guard?.protect(mutant.file, originalSource);
   try {
     await file.writeAsString(mutant.applyTo(originalSource));
     for (final testFile in selection.tests) {
@@ -1233,6 +1277,7 @@ Future<MutantResult> _executeMutantMatrix(
     }
   } finally {
     await file.writeAsString(originalSource);
+    guard?.release(mutant.file);
     sw.stop();
   }
   final status = compileError
@@ -1288,6 +1333,8 @@ Future<MutantResult?> _executeMutantCases(
   List<TestCaseRef> killedByCases = const [];
   List<String> killedByFiles = const [];
   String? reason;
+  final guard = SessionGuard.current;
+  guard?.protect(mutant.file, originalSource);
   try {
     await file.writeAsString(mutant.applyTo(originalSource));
     for (final unit in plan.units) {
@@ -1317,6 +1364,7 @@ Future<MutantResult?> _executeMutantCases(
     }
   } finally {
     await file.writeAsString(originalSource);
+    guard?.release(mutant.file);
     sw.stop();
   }
   return MutantResult(
@@ -1353,6 +1401,8 @@ Future<MutantResult?> _executeMutantCasesMatrix(
   final killedByCases = <TestCaseRef>[];
   final killedByFiles = <String>{};
   var compileError = false;
+  final guard = SessionGuard.current;
+  guard?.protect(mutant.file, originalSource);
   try {
     await file.writeAsString(mutant.applyTo(originalSource));
     for (final unit in plan.units) {
@@ -1379,6 +1429,7 @@ Future<MutantResult?> _executeMutantCasesMatrix(
     }
   } finally {
     await file.writeAsString(originalSource);
+    guard?.release(mutant.file);
     sw.stop();
   }
   final status = compileError

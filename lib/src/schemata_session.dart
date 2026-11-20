@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'coverage.dart';
 import 'mutant.dart';
 import 'schemata.dart';
+import 'session_guard.dart';
 import 'target.dart';
 
 /// Batch 3 execution layer for mutation schemata and weak-mutation
@@ -190,6 +191,7 @@ class SchemataFileSession {
           'analyzer errors: $firstError)');
       return null;
     }
+    SessionGuard.current?.protect(libFile, originalSource);
     await File(p.join(targetDir, libFile)).writeAsString(instrumented);
     return SchemataFileSession._(
       targetDir: targetDir,
@@ -287,6 +289,7 @@ class SchemataFileSession {
   /// runner at the end of the file's session.
   Future<void> close() async {
     await File(p.join(targetDir, libFile)).writeAsString(originalSource);
+    SessionGuard.current?.release(libFile);
   }
 }
 
@@ -353,6 +356,8 @@ Future<CaseCoverageResult> collectCaseCoverage({
   }
   final dir = driversDirOf(targetDir);
   final file = File(p.join(targetDir, libFile));
+  final guard = SessionGuard.current;
+  guard?.protect(libFile, originalSource);
   await file.writeAsString(instrumented);
   final byFile = <String, Map<String, Set<int>>?>{};
   var runs = 0;
@@ -413,6 +418,7 @@ Future<CaseCoverageResult> collectCaseCoverage({
     return CaseCoverageResult(byFile, runs);
   } finally {
     await file.writeAsString(originalSource);
+    guard?.release(libFile);
   }
 }
 
@@ -459,6 +465,8 @@ Future<WeakDryRunResult?> runWeakDryRun({
   }
   final dir = driversDirOf(targetDir);
   final file = File(p.join(targetDir, libFile));
+  final guard = SessionGuard.current;
+  guard?.protect(libFile, originalSource);
   await file.writeAsString(instrumented);
   try {
     final reached = <int>{};
@@ -498,5 +506,6 @@ Future<WeakDryRunResult?> runWeakDryRun({
     return WeakDryRunResult(reached, infected, runs);
   } finally {
     await file.writeAsString(originalSource);
+    guard?.release(libFile);
   }
 }

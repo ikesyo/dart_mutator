@@ -1,4 +1,4 @@
-/// Prototype diff-driven mutation testing for Dart.
+/// Diff-driven mutation testing for Dart.
 library;
 
 export 'src/agent.dart';
@@ -17,4 +17,5 @@ export 'src/runner.dart';
 export 'src/schemata.dart';
 export 'src/schemata_session.dart';
 export 'src/select.dart';
+export 'src/session_guard.dart';
 export 'src/target.dart';

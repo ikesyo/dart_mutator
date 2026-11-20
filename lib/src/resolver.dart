@@ -8,6 +8,7 @@ import 'package:analyzer/error/error.dart';
 import 'package:path/path.dart' as p;
 
 import 'mutant.dart';
+import 'session_guard.dart';
 
 /// Error signature used for baseline-vs-mutant comparison: the error
 /// code's unique name plus its message text. Offsets are deliberately
@@ -137,6 +138,8 @@ class PreChecker {
     if (baseline == null) return null;
     final sw = Stopwatch()..start();
     final file = File(_resolved.absolutePath(mutant.file));
+    final guard = SessionGuard.current;
+    guard?.protect(mutant.file, originalSource);
     try {
       await file.writeAsString(mutant.applyTo(originalSource));
       await _resolved.fileChanged(mutant.file);
@@ -147,6 +150,7 @@ class PreChecker {
       return fresh.isEmpty ? null : fresh.first;
     } finally {
       await file.writeAsString(originalSource);
+      guard?.release(mutant.file);
       await _resolved.fileChanged(mutant.file);
       sw.stop();
       totalCheckMs += sw.elapsedMilliseconds;
@@ -167,6 +171,8 @@ class PreChecker {
     final baseline = await _baseline(file);
     if (baseline == null) return (false, null);
     final diskFile = File(_resolved.absolutePath(file));
+    final guard = SessionGuard.current;
+    guard?.protect(file, originalSource);
     try {
       await diskFile.writeAsString(newSource);
       await _resolved.fileChanged(file);
@@ -177,6 +183,7 @@ class PreChecker {
       return (true, fresh.isEmpty ? null : fresh.first);
     } finally {
       await diskFile.writeAsString(originalSource);
+      guard?.release(file);
       await _resolved.fileChanged(file);
     }
   }

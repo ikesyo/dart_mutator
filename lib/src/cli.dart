@@ -12,6 +12,7 @@ import 'plugin.dart';
 import 'reporter_plugin.dart';
 import 'runner.dart';
 import 'select.dart';
+import 'session_guard.dart';
 
 /// The CLI's run logic, as a library function (batch 5): runs the
 /// tool for [args] (the same arguments the `dart_mutator` executable
@@ -102,10 +103,54 @@ Future<int> runDartMutator(
     return 2;
   }
 
-  if (opts.watch) {
-    return _watch(target, opts);
+  // Kill-residue recovery (batch 6) runs before anything reads the
+  // target's sources: if a previous run was killed mid-mutation,
+  // its files are restored from the session backups here. (The run
+  // itself claims the target via SessionGuard.begin and refuses to
+  // start while a live run owns it.)
+  await SessionGuard.recoverResidue(target,
+      warn: (m) => stderr.writeln(m));
+
+  // Signal handlers: SIGTERM always, SIGINT outside watch mode
+  // (watch mode handles SIGINT gracefully by finishing the current
+  // run). On a signal, any file currently rewritten in place is
+  // restored synchronously before exiting — the session-marker
+  // recovery above is the second line of defence for SIGKILL,
+  // which no handler can catch.
+  final signalSubs = <StreamSubscription<ProcessSignal>>[];
+  void onSignal(ProcessSignal signal, int code) {
+    SessionGuard.emergencyRestoreSync();
+    stderr.writeln('dart_mutator: received $signal; restored any '
+        'files that were rewritten in place.');
+    exit(code);
   }
-  return _runOnce(target, opts);
+
+  try {
+    signalSubs.add(ProcessSignal.sigterm
+        .watch()
+        .listen((s) => onSignal(s, 143)));
+  } on Object {
+    // Watching SIGTERM is unsupported on some platforms (Windows).
+  }
+  if (!opts.watch) {
+    try {
+      signalSubs.add(ProcessSignal.sigint
+          .watch()
+          .listen((s) => onSignal(s, 130)));
+    } on Object {
+      // Same platform caveat as SIGTERM.
+    }
+  }
+  try {
+    if (opts.watch) {
+      return await _watch(target, opts);
+    }
+    return await _runOnce(target, opts);
+  } finally {
+    for (final sub in signalSubs) {
+      await sub.cancel();
+    }
+  }
 }
 
 void _usage() {
@@ -162,7 +207,8 @@ void _usage() {
   stderr.writeln('  -h, --help           this help');
   stderr.writeln('Exit codes: 0 = no survivors, gate ok; 1 = survivor(s) '
       'present (also set when the threshold gate fails; the summary says '
-      'so explicitly); 2 = usage error; 4 = baseline failure.');
+      'so explicitly); 2 = usage error; 3 = another run is in progress '
+      'on the target; 4 = baseline failure.');
 }
 
 class _Options {
@@ -216,6 +262,9 @@ Future<int> _runOnce(String target, _Options opts) async {
     stderr.writeln(e.output);
     // No report exists, so reporter plugins do not run.
     return 4;
+  } on ConcurrentSessionException catch (e) {
+    stderr.writeln('dart_mutator: $e');
+    return 3;
   }
 
   // JSON report (mutation-testing-elements schema v2, minimal).
@@ -502,6 +551,11 @@ Future<int> _selectTests(List<String> args) async {
     stderr.writeln('target not found: $target');
     return 2;
   }
+  // select-tests never mutates, but recovering a killed run's
+  // residue here too means any dart_mutator invocation heals the
+  // target (a live owner's marker is left alone).
+  await SessionGuard.recoverResidue(target,
+      warn: (m) => stderr.writeln(m));
   final result = await selectTests(
     target,
     since: since,
