@@ -49,6 +49,11 @@ List<Map<String, Object?>> buildAgentRecords(RunSummary summary) {
       'fallback': r.fallback,
       'fix': fix,
       'fixHint': fixHint,
+      // Batch 4: for a case-granular survivor, the covering cases
+      // are exactly the tests an agent should strengthen (empty for
+      // a not-reached survivor: no case reaches the mutant at all).
+      if (r.caseGranular)
+        'coveredByCases': [for (final c in r.coveredByCases) c.toJson()],
     });
   }
   return records;
@@ -65,5 +70,6 @@ Map<String, Object?> buildAgentSummaryRecord(RunSummary summary) => {
       'executed': summary.executed,
       'prechecked': summary.prechecked,
       'weakDecided': summary.weakDecided,
+      'coverageDecided': summary.coverageDecided,
       'score': summary.scorePercent,
     };

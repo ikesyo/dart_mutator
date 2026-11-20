@@ -40,6 +40,12 @@ void _usage() {
       'probed mutants no test infects (or reaches) as Survived without '
       'a mutant run');
   stderr.writeln(
+      '  --coverage           per-test-case coverage for probed '
+      'mutants: collect which cases reach each mutant (cached), '
+      'decide unreached mutants without a run, and judge the rest by '
+      'running only their covering cases (VM targets only; with '
+      '--schemata only the not-reached decision applies)');
+  stderr.writeln(
       '  --watch              rerun on .dart changes under lib/ and test/ '
       '(debounced, cache-reusing) until SIGINT');
   stderr.writeln('  --report <path>      JSON report path '
@@ -68,6 +74,7 @@ class _Options {
   var killMatrix = false;
   var schemata = false;
   var weak = false;
+  var coverage = false;
   final positional = <String>[];
 }
 
@@ -115,6 +122,8 @@ Future<void> main(List<String> args) async {
         opts.schemata = true;
       case '--weak':
         opts.weak = true;
+      case '--coverage':
+        opts.coverage = true;
       case '--watch':
         opts.watch = true;
       case '-h':
@@ -169,6 +178,7 @@ Future<int> _runOnce(String target, _Options opts) async {
       killMatrix: opts.killMatrix,
       schemata: opts.schemata,
       weak: opts.weak,
+      coverage: opts.coverage,
       log: (m) => stderr.writeln(m),
     );
   } on BaselineFailure catch (e) {
@@ -226,6 +236,22 @@ Future<int> _runOnce(String target, _Options opts) async {
           '${schemataStats.classicFallbacks > 0 ? ', ${schemataStats.classicFallbacks} classic fallback(s)' : ''}'
           '${schemataStats.plainFallback ? ', plain-driver fallback used' : ''}');
     }
+    final coverageStats = summary.coverageStats;
+    if (coverageStats != null) {
+      print('  coverage:     ${coverageStats.casesEnumerated} case(s) '
+          'enumerated in ${coverageStats.filesEnumerated} test '
+          'file(s)'
+          '${coverageStats.fallbackFiles > 0 ? ', ${coverageStats.fallbackFiles} file(s) fell back to file level' : ''}'
+          '; ${coverageStats.mutantsWithCaseCoverage} mutant(s) '
+          'judged at case granularity '
+          '(${coverageStats.notReachedSkips} not-reached skip(s)); '
+          '${coverageStats.collectionRuns} collection run(s); '
+          'judging runs: ${coverageStats.actualRuns} '
+          '(${coverageStats.caseRuns} case + '
+          '${coverageStats.fileUnitRuns} file) vs '
+          '${coverageStats.classicFileRuns} whole-file run(s) '
+          'without coverage -> saved ${coverageStats.savedRuns}');
+    }
     final matrix = summary.matrixSummary;
     if (matrix != null) {
       print('Kill matrix (file granularity):');
@@ -239,6 +265,22 @@ Future<int> _runOnce(String target, _Options opts) async {
         print('  subsumed: $file (kill set is a strict subset of $by)');
       }
       for (final group in matrix.duplicates) {
+        print('  duplicates: ${group.join(', ')}');
+      }
+    }
+    final caseMatrix = summary.caseMatrixSummary;
+    if (caseMatrix != null) {
+      print('Kill matrix (case granularity):');
+      if (caseMatrix.isEmpty) {
+        print('  (nothing to report)');
+      }
+      for (final f in caseMatrix.detectsNothing) {
+        print('  detects nothing: $f');
+      }
+      for (final (file, by) in caseMatrix.subsumed) {
+        print('  subsumed: $file (kill set is a strict subset of $by)');
+      }
+      for (final group in caseMatrix.duplicates) {
         print('  duplicates: ${group.join(', ')}');
       }
     }
@@ -259,7 +301,7 @@ Future<int> _runOnce(String target, _Options opts) async {
       for (final r in survivors) {
         print('  - ${r.mutant.file}:${r.mutant.line} ${r.mutant.mutatorName} '
             '${r.mutant.original} -> ${r.mutant.replacement}'
-            '${r.origin == 'weak' && r.statusReason != null ? ' [${r.statusReason}]' : ''}'
+            '${(r.origin == 'weak' || r.origin == 'coverage') && r.statusReason != null ? ' [${r.statusReason}]' : ''}'
             '${r.reused ? ' (reused)' : ''}');
       }
     }
@@ -309,13 +351,15 @@ bool _hashesEqual(Map<String, String> a, Map<String, String> b) {
 /// taken at the start of the last run — a write + restore cycle leaves
 /// every hash unchanged, a real edit changes at least one.
 Future<int> _watch(String target, _Options opts) async {
-  if (opts.schemata || opts.weak) {
+  if (opts.schemata || opts.weak || opts.coverage) {
     // Deliberate: watch mode always uses the classic path (schemata
-    // sessions and weak dry runs are per-invocation machinery).
-    stderr.writeln('[watch] --schemata/--weak are ignored in watch '
-        'mode; watch uses the classic path');
+    // sessions, weak dry runs and coverage collection are
+    // per-invocation machinery).
+    stderr.writeln('[watch] --schemata/--weak/--coverage are ignored '
+        'in watch mode; watch uses the classic path');
     opts.schemata = false;
     opts.weak = false;
+    opts.coverage = false;
   }
   var stop = false;
   var rerunRequested = false;

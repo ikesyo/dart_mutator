@@ -6,6 +6,7 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:path/path.dart' as p;
 
+import 'coverage.dart';
 import 'mutant.dart';
 import 'schemata.dart';
 import 'target.dart';
@@ -295,6 +296,124 @@ class _Driver {
   /// A JIT snapshot file, or the driver source when no snapshot
   /// could be built. Both are run as `dart <path> <index>`.
   final String path;
+}
+
+/// Result of a batch-4 per-case coverage collection for one lib
+/// file: for each test file, the reached site indices per case.
+class CaseCoverageResult {
+  CaseCoverageResult(this.byFile, this.runs);
+
+  /// testFile -> (caseName -> reached probe-site indices). A null
+  /// value means collection failed for that file (a case run failed,
+  /// matched no test, or the instrumented file did not compile):
+  /// the caller keeps file-level behaviour for it and does not
+  /// cache anything for the pair.
+  final Map<String, Map<String, Set<int>>?> byFile;
+
+  /// How many `dart test` case runs the collection used.
+  final int runs;
+}
+
+/// Collects per-case reach for [libFile] (batch 4): writes the
+/// probe-instrumented source in place once, then runs every
+/// enumerated case of every test file in [testCases] separately
+/// (`dart test <file> --name '^<case>$'`, mechanism (b) — see
+/// coverage.dart for why no driver is used), each with its own
+/// probe file, and reads back which probe sites each case reached.
+///
+/// A case run that fails on probed-but-unmutated code means the
+/// instrumentation (or the enumeration) is lying, so collection for
+/// that test file is abandoned (null) and the caller falls back to
+/// file-level behaviour for it — mirroring the weak dry run's
+/// trust rule. A compile error in the instrumented file poisons
+/// every file at once. The lib file is always restored.
+Future<CaseCoverageResult> collectCaseCoverage({
+  required String targetDir,
+  required String libFile,
+  required String originalSource,
+  required List<Mutant> probed,
+  required Map<String, List<String>> testCases,
+  required String dartExe,
+  required void Function(String message) log,
+}) async {
+  final indices = <String, int>{
+    for (final (i, m) in probed.indexed) m.id: i,
+  };
+  final unit = parseString(content: originalSource, path: libFile).unit;
+  final directivesEnd =
+      unit.directives.isEmpty ? null : unit.directives.last.end;
+  final String instrumented;
+  try {
+    instrumented = instrumentWithProbes(originalSource, probed, indices,
+        probeSupportOffset(originalSource, directivesEnd));
+  } on ArgumentError catch (e) {
+    log('  $libFile: case coverage collection skipped ($e)');
+    return CaseCoverageResult(
+        {for (final f in testCases.keys) f: null}, 0);
+  }
+  final dir = driversDirOf(targetDir);
+  final file = File(p.join(targetDir, libFile));
+  await file.writeAsString(instrumented);
+  final byFile = <String, Map<String, Set<int>>?>{};
+  var runs = 0;
+  var poisoned = false;
+  try {
+    for (final entry in testCases.entries) {
+      final testFile = entry.key;
+      if (poisoned) {
+        byFile[testFile] = null;
+        continue;
+      }
+      final perCase = <String, Set<int>>{};
+      var failed = false;
+      for (final (caseIndex, caseName) in entry.value.indexed) {
+        final probeFile = File(p.join(dir.path, 'probes', 'cases',
+            '${_sanitize(libFile)}__${_sanitize(testFile)}__$caseIndex.txt'));
+        await probeFile.parent.create(recursive: true);
+        if (await probeFile.exists()) await probeFile.delete();
+        final run = await _runProcess(
+          dartExe,
+          ['test', testFile, '--name', caseNamePattern(caseName)],
+          workingDirectory: targetDir,
+          timeout: driverRunTimeout,
+          environment: {probeFileEnvVar: probeFile.path},
+        );
+        runs++;
+        if (looksLikeCompileError(run.output)) {
+          log('  $libFile / $testFile: probe-instrumented file does '
+              'not compile; no case coverage for this lib file');
+          poisoned = true;
+          failed = true;
+          break;
+        }
+        if (run.timedOut || run.exitCode != 0) {
+          log('  $libFile / $testFile: case "$caseName" failed on '
+              'probed (unmutated) code (exit ${run.exitCode}'
+              '${run.timedOut ? ', timed out' : ''}); abandoning '
+              'case coverage for this test file');
+          failed = true;
+          break;
+        }
+        if (run.output.contains('No tests ran')) {
+          log('  $libFile / $testFile: case "$caseName" matched no '
+              'test at runtime (enumeration mismatch); abandoning '
+              'case coverage for this test file');
+          failed = true;
+          break;
+        }
+        var reached = <int>{};
+        if (await probeFile.exists()) {
+          final (r, _) = parseProbeOutput(await probeFile.readAsString());
+          reached = r;
+        }
+        perCase[caseName] = reached;
+      }
+      byFile[testFile] = failed ? null : perCase;
+    }
+    return CaseCoverageResult(byFile, runs);
+  } finally {
+    await file.writeAsString(originalSource);
+  }
 }
 
 /// Result of a weak-mutation dry run for one lib file.

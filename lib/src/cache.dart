@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'coverage.dart';
 import 'mutant.dart';
 
 class CacheEntry {
@@ -15,6 +16,9 @@ class CacheEntry {
     this.complete = false,
     this.statusReason,
     this.origin = 'classic',
+    this.coveredByCases = const [],
+    this.killedByCases = const [],
+    this.coveringSetHash,
   });
   final MutantStatus status;
   final String functionHash;
@@ -43,11 +47,29 @@ class CacheEntry {
 
   /// How the verdict was produced: `classic` (in-place + test run),
   /// `precheck` (analyzer compile check), `schemata` (driver run,
-  /// with classic re-verification for apparent survivors), or `weak`
-  /// (weak-mutation dry run). Final verdicts are reused across
+  /// with classic re-verification for apparent survivors), `weak`
+  /// (weak-mutation dry run), or `coverage` (batch 4: no covering
+  /// test case reaches the mutant). Final verdicts are reused across
   /// modes; the origin is informational. Entries written before
   /// batch 3 have no origin and read back as `classic`.
   final String origin;
+
+  /// Case-level coverage/kill data (batch 4), present when the
+  /// verdict came from a `--coverage` run. [coveredBy] / [killedBy]
+  /// (files) are always kept alongside.
+  final List<TestCaseRef> coveredByCases;
+  final List<TestCaseRef> killedByCases;
+
+  /// Hash of the covering unit set (cases + whole-file units) this
+  /// verdict was judged against, or null for file-level verdicts.
+  /// A case-granular **Survived** is reusable only when the current
+  /// covering set hashes to the same value (see
+  /// [ResultCache.reusableFor]); a case-granular **Killed** is valid
+  /// generally (the killing case is recorded in [killedByCases]).
+  final String? coveringSetHash;
+
+  /// Whether this verdict was produced at case granularity.
+  bool get caseGranular => coveringSetHash != null;
 
   /// Whether this entry's kill set can be trusted as complete.
   bool get hasCompleteKillSet => complete || status != MutantStatus.killed;
@@ -61,6 +83,11 @@ class CacheEntry {
         'complete': complete,
         if (statusReason != null) 'statusReason': statusReason,
         'origin': origin,
+        if (coveringSetHash != null) ...{
+          'coveredByCases': [for (final c in coveredByCases) c.toJson()],
+          'killedByCases': [for (final c in killedByCases) c.toJson()],
+          'coveringSetHash': coveringSetHash,
+        },
       };
   static CacheEntry fromJson(Map<String, dynamic> json) => CacheEntry(
         MutantStatusName.fromReportName(json['status'] as String),
@@ -71,6 +98,9 @@ class CacheEntry {
         complete: json['complete'] == true,
         statusReason: json['statusReason'] as String?,
         origin: json['origin'] as String? ?? 'classic',
+        coveredByCases: TestCaseRef.listFromJson(json['coveredByCases']),
+        killedByCases: TestCaseRef.listFromJson(json['killedByCases']),
+        coveringSetHash: json['coveringSetHash'] as String?,
       );
   static List<String> _stringList(Object? value) =>
       value is List ? value.whereType<String>().toList() : const [];
@@ -86,6 +116,13 @@ class ResultCache {
   final File file;
   final entries = <String, CacheEntry>{};
 
+  /// Batch 4 case-coverage data, keyed `'<libFile>|<testFile>'`.
+  /// Missing in older cache files (loads as empty).
+  final coverage = <String, FileCoverage>{};
+
+  static String coverageKey(String libFile, String testFile) =>
+      '$libFile|$testFile';
+
   static Future<ResultCache> load(String targetDir) async {
     final cache = ResultCache(File('$targetDir/.dart_mutator/cache.json'));
     if (await cache.file.exists()) {
@@ -97,6 +134,14 @@ class ResultCache {
               cache.entries[k] = CacheEntry.fromJson(v);
             }
           });
+          final cov = decoded['coverage'];
+          if (cov is Map) {
+            cov.forEach((k, v) {
+              if (k is String && v is Map<String, dynamic>) {
+                cache.coverage[k] = FileCoverage.fromJson(v);
+              }
+            });
+          }
         }
       } on FormatException {
         // A corrupt cache is treated as empty; it is rewritten on save.
@@ -112,14 +157,36 @@ class ResultCache {
   /// must re-execute it to learn the full kill set. A normal run may
   /// reuse any entry — reusing a matrix entry keeps its complete
   /// killedBy, so matrix data is never silently downgraded.
+  ///
+  /// A case-granular Survived entry (batch 4) is keyed to its
+  /// covering set: when the caller knows the mutant's *current*
+  /// covering-set hash ([coveringSetHash], computed from still-valid
+  /// cached coverage in a `--coverage` run), it must match the
+  /// stored one. When the caller passes null (coverage off, or no
+  /// valid coverage data yet), the entry is reused on the strength
+  /// of functionHash + testsHash alone — the covering set is a
+  /// deterministic function of exactly those hashed inputs. In a
+  /// `--coverage` run whose fresh collection produces a different
+  /// covering set, the mutant was already marked to-execute by the
+  /// non-null comparison, and its fresh verdict overwrites.
+  /// Case-granular Killed entries never need the hash: a recorded
+  /// killing case is valid generally.
   CacheEntry? reusableFor(Mutant mutant, String testsHash,
-      {required bool force, bool requireComplete = false}) {
+      {required bool force,
+      bool requireComplete = false,
+      String? coveringSetHash}) {
     if (force) return null;
     final entry = entries[mutant.id];
     if (entry == null) return null;
     if (entry.functionHash != mutant.functionHash) return null;
     if (entry.testsHash != testsHash) return null;
     if (requireComplete && !entry.hasCompleteKillSet) return null;
+    if (coveringSetHash != null &&
+        entry.caseGranular &&
+        entry.status == MutantStatus.survived &&
+        entry.coveringSetHash != coveringSetHash) {
+      return null;
+    }
     return entry;
   }
 
@@ -132,6 +199,9 @@ class ResultCache {
     bool complete = false,
     String? statusReason,
     String origin = 'classic',
+    List<TestCaseRef> coveredByCases = const [],
+    List<TestCaseRef> killedByCases = const [],
+    String? coveringSetHash,
   }) {
     entries[mutant.id] = CacheEntry(
       status,
@@ -142,16 +212,23 @@ class ResultCache {
       complete: complete,
       statusReason: statusReason,
       origin: origin,
+      coveredByCases: coveredByCases,
+      killedByCases: killedByCases,
+      coveringSetHash: coveringSetHash,
     );
   }
 
   Future<void> save() async {
     await file.parent.create(recursive: true);
     final data = {
-      'version': 2,
+      'version': 3,
       'entries': {
         for (final e in entries.entries) e.key: e.value.toJson(),
       },
+      if (coverage.isNotEmpty)
+        'coverage': {
+          for (final e in coverage.entries) e.key: e.value.toJson(),
+        },
     };
     await file.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
   }

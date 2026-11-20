@@ -4,6 +4,7 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:path/path.dart' as p;
 
 import 'cache.dart';
+import 'coverage.dart';
 import 'differ.dart';
 import 'gate.dart';
 import 'generator.dart';
@@ -28,6 +29,10 @@ class MutantResult {
     this.statusReason,
     this.completeKillSet = false,
     this.origin = 'classic',
+    this.coveredByCases = const [],
+    this.killedByCases = const [],
+    this.caseGranular = false,
+    this.coveringSetHash,
   });
   final Mutant mutant;
   MutantStatus status;
@@ -60,9 +65,26 @@ class MutantResult {
   final bool completeKillSet;
 
   /// How the verdict was produced: `classic`, `precheck`,
-  /// `schemata`, or `weak` (see [CacheEntry.origin]). Final verdicts
-  /// are reused across modes.
+  /// `schemata`, `weak`, or `coverage` (see [CacheEntry.origin]).
+  /// Final verdicts are reused across modes.
   final String origin;
+
+  /// Case-level covering set (batch 4): the test cases that reach
+  /// this mutant, across its selected files. Only for
+  /// [caseGranular] results; [coveredBy] (files) is always present.
+  final List<TestCaseRef> coveredByCases;
+
+  /// Case-level killers: the single killing case in kill-fast mode,
+  /// the complete set in `--kill-matrix` mode.
+  final List<TestCaseRef> killedByCases;
+
+  /// Whether this verdict was produced (or reused) at case
+  /// granularity under `--coverage`.
+  final bool caseGranular;
+
+  /// Hash of the covering unit set for case-granular verdicts;
+  /// keys Survived reuse (see [CacheEntry.coveringSetHash]).
+  final String? coveringSetHash;
 }
 
 /// Counters for a `--schemata` run, accumulated by the runner.
@@ -115,9 +137,55 @@ class WeakStats {
   int get decided => decidedNotInfected + decidedNotReached;
 }
 
+/// Counters for a `--coverage` run, accumulated by the runner.
+class CoverageStats {
+  /// Selected test files whose cases were enumerated (once per
+  /// file, however many lib files select it), and their case count.
+  int filesEnumerated = 0;
+  int casesEnumerated = 0;
+
+  /// Selected test files that fell back to file-level behaviour
+  /// (enumeration or collection failure).
+  int fallbackFiles = 0;
+
+  /// `dart test` case runs spent collecting coverage (one per
+  /// enumerated case per (lib file, test file) pair that needed
+  /// fresh data).
+  int collectionRuns = 0;
+
+  /// Mutants judged at case granularity (case runs, or decided
+  /// not-reached).
+  int mutantsWithCaseCoverage = 0;
+
+  /// Mutants decided Survived without a run because no covering
+  /// case reaches them.
+  int notReachedSkips = 0;
+
+  /// Judging runs at case granularity: single-case runs, and
+  /// whole-file units mixed into case plans (fallback files).
+  int caseRuns = 0;
+  int fileUnitRuns = 0;
+
+  /// Accounting for "runs saved": without `--coverage`, judging the
+  /// case-granular mutants would have cost one file-run per
+  /// selected test file per mutant ([classicFileRuns]); with it,
+  /// judging cost [caseRuns] + [fileUnitRuns]. Saved is the
+  /// difference (negative when case runs outnumber the files they
+  /// replace — possible on small suites; reported honestly).
+  int classicFileRuns = 0;
+  int get actualRuns => caseRuns + fileUnitRuns;
+  int get savedRuns => classicFileRuns - actualRuns;
+}
+
 class RunSummary {
   RunSummary(this.results,
-      {this.matrixSummary, this.killsByTest, this.schemataStats, this.weakStats});
+      {this.matrixSummary,
+      this.killsByTest,
+      this.schemataStats,
+      this.weakStats,
+      this.coverageStats,
+      this.caseMatrixSummary,
+      this.caseKillsByTest});
   final List<MutantResult> results;
 
   /// Schemata counters, present only for `--schemata` runs.
@@ -126,11 +194,21 @@ class RunSummary {
   /// Weak-mutation counters, present only for `--weak` runs.
   final WeakStats? weakStats;
 
+  /// Coverage counters, present only for `--coverage` runs.
+  final CoverageStats? coverageStats;
+
   /// Kill-matrix summary, present only for `--kill-matrix` runs.
   final MatrixSummary? matrixSummary;
 
   /// Test file -> mutant ids it killed (matrix runs only).
   final Map<String, Set<String>>? killsByTest;
+
+  /// Case-level kill-matrix summary (`--kill-matrix --coverage`):
+  /// detects-nothing / subsumed / duplicates over test *cases*.
+  final MatrixSummary? caseMatrixSummary;
+
+  /// Test case key (`file::name`) -> mutant ids it killed.
+  final Map<String, Set<String>>? caseKillsByTest;
 
   int get total => results.length;
   int get killed =>
@@ -149,11 +227,21 @@ class RunSummary {
   /// mutant test run.
   int get weakDecided => results.where((r) => r.origin == 'weak').length;
 
-  /// Mutants a test run was actually spent on. Weak-decided mutants
-  /// are excluded (the dry run is not a mutant run); schemata
-  /// mutants count, since a driver process ran for each.
+  /// Mutants decided by case coverage without a run (origin
+  /// `coverage`: no covering case reaches them).
+  int get coverageDecided =>
+      results.where((r) => r.origin == 'coverage').length;
+
+  /// Mutants a test run was actually spent on. Weak- and
+  /// coverage-decided mutants are excluded (their dry/collection
+  /// runs are not mutant runs); schemata mutants count, since a
+  /// driver process ran for each.
   int get executed => results
-      .where((r) => !r.reused && !r.prechecked && r.origin != 'weak')
+      .where((r) =>
+          !r.reused &&
+          !r.prechecked &&
+          r.origin != 'weak' &&
+          r.origin != 'coverage')
       .length;
 
   /// Mutation score in percent (CompileError excluded), or null when
@@ -212,6 +300,14 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 /// survivors are re-verified classically (see README). With [weak],
 /// a probe dry run decides reached-but-uninfected and unreached
 /// probed mutants as Survived without a mutant run.
+///
+/// With [coverage] (batch 4, VM targets only), probe-eligible
+/// mutants get per-test-case coverage: a per-case probe collection
+/// learns which cases reach each mutant, mutants no case reaches
+/// are decided Survived without a run, and the rest are judged by
+/// running only their covering cases (kill-fast, or per-case matrix
+/// runs with [killMatrix]). Under [schemata], coverage contributes
+/// only the not-reached decision; case-level judging is skipped.
 Future<RunSummary> runMutationTesting(
   String targetDir, {
   String? since,
@@ -220,6 +316,7 @@ Future<RunSummary> runMutationTesting(
   bool killMatrix = false,
   bool schemata = false,
   bool weak = false,
+  bool coverage = false,
   void Function(String message)? log,
 }) async {
   final libFiles = await discoverLibFiles(targetDir);
@@ -250,6 +347,7 @@ Future<RunSummary> runMutationTesting(
       killMatrix: killMatrix,
       schemata: schemata,
       weak: weak,
+      coverage: coverage,
       log: log,
     );
   } finally {
@@ -268,6 +366,7 @@ Future<RunSummary> _run(
   required bool killMatrix,
   required bool schemata,
   required bool weak,
+  required bool coverage,
   required void Function(String message)? log,
 }) async {
   final cache = await ResultCache.load(targetDir);
@@ -304,6 +403,60 @@ Future<RunSummary> _run(
         : '  $file: selected tests: ${selection.tests.join(', ')}');
   }
 
+  // Case coverage (batch 4) is pure-Dart-VM only, like schemata and
+  // weak mutation; Flutter targets keep file-level behaviour.
+  final useCoverage = coverage && !flutter;
+  if (coverage && flutter) {
+    log?.call('case coverage is VM-only: flutter target keeps '
+        'file-level behaviour');
+  }
+
+  // Static case enumeration and content hashes for every selected
+  // test file: needed at split time to validate case-granular
+  // Survived entries against their covering set, and again in the
+  // per-file coverage phase.
+  final enumerations = <String, CaseEnumeration>{};
+  final testContentHashes = <String, String>{};
+  if (useCoverage) {
+    final testFiles = <String>{
+      for (final s in selections.values) ...s.tests,
+    };
+    for (final testFile in testFiles) {
+      final content = await File(p.join(targetDir, testFile)).readAsString();
+      testContentHashes[testFile] = sha256Hex(content);
+      enumerations[testFile] = enumerateTestCases(testFile, content);
+    }
+  }
+
+  /// Coverage data usable for [mutant] in [testFile] from the cache
+  /// (null when absent or stale). Fallback entries are usable on
+  /// their test hash alone; data entries must also match the
+  /// mutant's enclosing-function hash.
+  FileCoverage? cachedCoverageFor(Mutant mutant, String testFile) {
+    if (force) return null;
+    final entry =
+        cache.coverage[ResultCache.coverageKey(mutant.file, testFile)];
+    if (entry == null) return null;
+    if (entry.testHash != testContentHashes[testFile]) return null;
+    if (entry.fallback) return entry;
+    return entry.validFor(mutant, testContentHashes[testFile]!) ? entry : null;
+  }
+
+  /// The mutant's current covering-set hash, from cached coverage
+  /// alone; null when it cannot be determined (coverage off, mutant
+  /// not coverage-eligible, whole-suite fallback selection, or a
+  /// selected file without usable data). Null means "no constraint"
+  /// for cache reuse (see [ResultCache.reusableFor]).
+  String? expectedCoveringHash(Mutant mutant) {
+    if (!useCoverage || !coverageEligible(mutant)) return null;
+    final selection = selections[mutant.file]!;
+    if (selection.fallback) return null;
+    final plan = buildCoveragePlan(mutant, selection.tests, {
+      for (final t in selection.tests) t: cachedCoverageFor(mutant, t),
+    });
+    return plan?.coveringSetHash;
+  }
+
   // Split into reused vs to-execute first, so the baseline decision
   // knows whether any test will run at all. A kill-matrix run does not
   // reuse Killed entries with an incomplete kill set.
@@ -315,6 +468,7 @@ Future<RunSummary> _run(
       selectedHashes[mutant.file]!,
       force: force,
       requireComplete: killMatrix,
+      coveringSetHash: expectedCoveringHash(mutant),
     );
     if (cached != null) {
       cachedEntries[mutant] = cached;
@@ -348,6 +502,8 @@ Future<RunSummary> _run(
   final executedResults = <Mutant, MutantResult>{};
   final schemataStats = SchemataStats();
   final weakStats = WeakStats();
+  final coverageStats = CoverageStats();
+  final countedEnumFiles = <String>{};
   void slog(String m) => log?.call(m);
 
   // Schemata and weak mutation are pure-Dart-VM only; Flutter targets
@@ -384,6 +540,10 @@ Future<RunSummary> _run(
     final source = sources[file]!;
     var pending = byFile[file]!;
 
+    // Covering plans for this file's mutants, filled by the coverage
+    // phase (after pre-check and weak) and consulted by classicResult.
+    final plans = <String, CoveragePlan>{};
+
     void record(MutantResult result) {
       cache.store(
         result.mutant,
@@ -398,6 +558,9 @@ Future<RunSummary> _run(
         complete: result.completeKillSet,
         statusReason: result.statusReason,
         origin: result.origin,
+        coveredByCases: result.coveredByCases,
+        killedByCases: result.killedByCases,
+        coveringSetHash: result.coveringSetHash,
       );
       executedResults[result.mutant] = result;
       log?.call('  ${result.mutant.file}:${result.mutant.line} '
@@ -409,6 +572,27 @@ Future<RunSummary> _run(
     }
 
     Future<MutantResult> classicResult(Mutant mutant) async {
+      // Batch 4: a covering plan replaces whole-file runs with
+      // per-case runs. A null return from the case executors means a
+      // covering case matched no test at runtime (the enumeration
+      // lied): drop the plan and judge the mutant at file level.
+      final plan = plans[mutant.id];
+      if (plan != null) {
+        final result = killMatrix
+            ? await _executeMutantCasesMatrix(
+                targetDir, mutant, source, selection, plan, coverageStats)
+            : await _executeMutantCases(
+                targetDir, mutant, source, selection, plan, coverageStats);
+        if (result != null) {
+          coverageStats.mutantsWithCaseCoverage++;
+          coverageStats.classicFileRuns += selection.tests.length;
+          return result;
+        }
+        log?.call('  ${mutant.file}:${mutant.line}: case-level '
+            'judging abandoned (a covering case matched no test); '
+            'falling back to file-level runs');
+        plans.remove(mutant.id);
+      }
       if (killMatrix && !selection.fallback) {
         return _executeMutantMatrix(
             targetDir, mutant, source, selection, flutter);
@@ -523,6 +707,148 @@ Future<RunSummary> _run(
           pending = remaining;
         }
       }
+    }
+
+    // --- Case coverage (batch 4): per-case reach for this file's
+    // probed mutants, cached per (lib file, test file). Mutants no
+    // covering case reaches are decided Survived here; the rest get
+    // a covering plan that classicResult judges by case runs.
+    //
+    // Precedence with weak mutation is structural: the weak phase
+    // above already removed every mutant it decided, so a coverage
+    // not-reached verdict can only fire for mutants weak left
+    // pending — and weak only leaves *infected* (hence reached)
+    // probed mutants pending. With --weak on, not-reached decisions
+    // therefore always carry the weak reason, never this one.
+    //
+    // Under --schemata, coverage contributes only the not-reached
+    // decision: no plans are built, and schemata judging (driver
+    // runs over whole test files, classic re-verification) proceeds
+    // exactly as without --coverage.
+    if (useCoverage && pending.isNotEmpty && !selection.fallback) {
+      final probedAll = all
+          .where((m) => m.file == file && coverageEligible(m))
+          .toList();
+      if (probedAll.isNotEmpty) {
+        final fresh = <String, FileCoverage>{};
+        final needCollection = <String>[];
+        for (final testFile in selection.tests) {
+          final enumeration = enumerations[testFile]!;
+          if (countedEnumFiles.add(testFile)) {
+            if (enumeration.fallback) {
+              coverageStats.fallbackFiles++;
+            } else {
+              coverageStats.filesEnumerated++;
+              coverageStats.casesEnumerated += enumeration.cases.length;
+            }
+          }
+          if (enumeration.fallback) {
+            final marker = FileCoverage(
+              testHash: testContentHashes[testFile]!,
+              fallback: true,
+              cases: const [],
+              functionHashes: const {},
+              reachedByCase: const {},
+            );
+            fresh[testFile] = marker;
+            cache.coverage[ResultCache.coverageKey(file, testFile)] =
+                marker;
+            continue;
+          }
+          // Collection is needed when any probed mutant of this
+          // file lacks usable cached coverage for this test file.
+          if (probedAll.any((m) => cachedCoverageFor(m, testFile) == null)) {
+            needCollection.add(testFile);
+          }
+        }
+        if (needCollection.isNotEmpty) {
+          final collected = await collectCaseCoverage(
+            targetDir: targetDir,
+            libFile: file,
+            originalSource: source,
+            probed: probedAll,
+            testCases: {
+              for (final t in needCollection) t: enumerations[t]!.cases,
+            },
+            dartExe: Platform.resolvedExecutable,
+            log: slog,
+          );
+          coverageStats.collectionRuns += collected.runs;
+          for (final testFile in needCollection) {
+            final perCase = collected.byFile[testFile];
+            if (perCase == null) continue; // failed: no data, no cache
+            final entry = FileCoverage(
+              testHash: testContentHashes[testFile]!,
+              fallback: false,
+              cases: enumerations[testFile]!.cases,
+              functionHashes: {
+                for (final m in probedAll) m.id: m.functionHash,
+              },
+              reachedByCase: {
+                for (final e in perCase.entries)
+                  e.key: [
+                    for (final i in e.value.toList()..sort())
+                      probedAll[i].id,
+                  ],
+              },
+            );
+            cache.coverage[ResultCache.coverageKey(file, testFile)] =
+                entry;
+            fresh[testFile] = entry;
+            log?.call('  $file / $testFile: case coverage collected '
+                '(${entry.cases.length} case(s), '
+                '${collected.runs} collection run(s) total)');
+          }
+        }
+        FileCoverage? usableFor(Mutant m, String testFile) =>
+            fresh[testFile] ?? cachedCoverageFor(m, testFile);
+        final remaining = <Mutant>[];
+        for (final mutant in pending) {
+          if (!coverageEligible(mutant)) {
+            remaining.add(mutant);
+            continue;
+          }
+          final plan = buildCoveragePlan(mutant, selection.tests, {
+            for (final t in selection.tests) t: usableFor(mutant, t),
+          });
+          if (plan == null) {
+            remaining.add(mutant);
+            continue;
+          }
+          if (plan.notReached) {
+            coverageStats.notReachedSkips++;
+            coverageStats.mutantsWithCaseCoverage++;
+            coverageStats.classicFileRuns += selection.tests.length;
+            record(MutantResult(
+              mutant,
+              MutantStatus.survived,
+              false,
+              0,
+              coveredBy: selection.tests,
+              fallback: selection.fallback,
+              statusReason: 'coverage: not reached',
+              completeKillSet: true,
+              origin: 'coverage',
+              caseGranular: true,
+              coveringSetHash: plan.coveringSetHash,
+            ));
+            continue;
+          }
+          if (useSchemata || plan.units.every((u) => !u.isCase)) {
+            // Schemata ignores case granularity beyond not-reached;
+            // a plan of whole-file units only (every selected file
+            // fell back) adds nothing over the classic path.
+            remaining.add(mutant);
+            continue;
+          }
+          plans[mutant.id] = plan;
+          remaining.add(mutant);
+        }
+        pending = remaining;
+      }
+    } else if (useCoverage && selection.fallback && pending.isNotEmpty) {
+      log?.call('  $file: case coverage skipped (whole-suite '
+          'fallback selection)');
     }
 
     // --- Schemata session, then classic runs for the rest. Apparent
@@ -701,6 +1027,10 @@ Future<RunSummary> _run(
           statusReason: cachedEntries[mutant]!.statusReason,
           completeKillSet: cachedEntries[mutant]!.hasCompleteKillSet,
           origin: cachedEntries[mutant]!.origin,
+          coveredByCases: cachedEntries[mutant]!.coveredByCases,
+          killedByCases: cachedEntries[mutant]!.killedByCases,
+          caseGranular: cachedEntries[mutant]!.caseGranular,
+          coveringSetHash: cachedEntries[mutant]!.coveringSetHash,
         )
       else
         executedResults[mutant]!,
@@ -708,6 +1038,8 @@ Future<RunSummary> _run(
 
   MatrixSummary? matrixSummary;
   Map<String, Set<String>>? killsByTest;
+  MatrixSummary? caseMatrixSummary;
+  Map<String, Set<String>>? caseKillsByTest;
   if (killMatrix) {
     killsByTest = <String, Set<String>>{};
     final covered = <String>{};
@@ -718,6 +1050,23 @@ Future<RunSummary> _run(
       }
     }
     matrixSummary = computeMatrixSummary(killsByTest, covered);
+    // Case-level matrix over the case-granular results: the same
+    // pure computation, keyed by test case (`file::name`) instead of
+    // test file.
+    final caseCovered = <String>{};
+    caseKillsByTest = <String, Set<String>>{};
+    for (final r in results) {
+      if (!r.caseGranular) continue;
+      for (final c in r.coveredByCases) {
+        caseCovered.add(c.key);
+      }
+      for (final c in r.killedByCases) {
+        caseKillsByTest.putIfAbsent(c.key, () => {}).add(r.mutant.id);
+      }
+    }
+    if (caseCovered.isNotEmpty) {
+      caseMatrixSummary = computeMatrixSummary(caseKillsByTest, caseCovered);
+    }
   }
 
   return RunSummary(
@@ -726,6 +1075,9 @@ Future<RunSummary> _run(
     killsByTest: killsByTest,
     schemataStats: schemata ? schemataStats : null,
     weakStats: weak ? weakStats : null,
+    coverageStats: useCoverage ? coverageStats : null,
+    caseMatrixSummary: caseMatrixSummary,
+    caseKillsByTest: caseKillsByTest,
   );
 }
 
@@ -830,6 +1182,156 @@ Future<MutantResult> _executeMutantMatrix(
   );
 }
 
+/// Runs one covering unit against a mutant already written in
+/// place: a single test case (anchored `--name` pattern) or one
+/// whole test file.
+Future<(int, String)> _runUnit(String targetDir, CoverageUnit unit) async {
+  if (unit.isCase) {
+    final proc = await Process.run(
+      Platform.resolvedExecutable,
+      ['test', unit.ref!.file, '--name', caseNamePattern(unit.ref!.name)],
+      workingDirectory: targetDir,
+    );
+    return (proc.exitCode, '${proc.stdout}\n${proc.stderr}');
+  }
+  return _runTests(targetDir, [unit.file!], flutter: false);
+}
+
+/// Case-granular judging (batch 4, kill-fast): runs [plan]'s units
+/// in order against the mutant, stopping at the first killing unit.
+/// Survived requires *every* covering unit to pass. Returns null
+/// when a case unit matched no test at runtime (the static
+/// enumeration lied) — the caller then judges the mutant at file
+/// level instead. The lib file is always restored.
+Future<MutantResult?> _executeMutantCases(
+  String targetDir,
+  Mutant mutant,
+  String originalSource,
+  TestSelection selection,
+  CoveragePlan plan,
+  CoverageStats stats,
+) async {
+  final file = File(p.join(targetDir, mutant.file));
+  final sw = Stopwatch()..start();
+  var status = MutantStatus.survived;
+  List<TestCaseRef> killedByCases = const [];
+  List<String> killedByFiles = const [];
+  String? reason;
+  try {
+    await file.writeAsString(mutant.applyTo(originalSource));
+    for (final unit in plan.units) {
+      final (exitCode, output) = await _runUnit(targetDir, unit);
+      if (unit.isCase) {
+        stats.caseRuns++;
+      } else {
+        stats.fileUnitRuns++;
+      }
+      if (unit.isCase && output.contains('No tests ran')) {
+        return null;
+      }
+      if (exitCode == 0) continue;
+      if (looksLikeCompileError(output)) {
+        status = MutantStatus.compileError;
+        reason = 'compile error';
+        break;
+      }
+      status = MutantStatus.killed;
+      if (unit.isCase) {
+        killedByCases = [unit.ref!];
+        killedByFiles = [unit.ref!.file];
+      } else {
+        killedByFiles = [unit.file!];
+      }
+      break; // kill-fast: one killing unit decides the mutant
+    }
+  } finally {
+    await file.writeAsString(originalSource);
+    sw.stop();
+  }
+  return MutantResult(
+    mutant,
+    status,
+    false,
+    sw.elapsedMilliseconds,
+    coveredBy: selection.tests,
+    killedBy: killedByFiles,
+    fallback: selection.fallback,
+    statusReason: reason,
+    completeKillSet: status != MutantStatus.killed,
+    coveredByCases: plan.coveringCases,
+    killedByCases: killedByCases,
+    caseGranular: true,
+    coveringSetHash: plan.coveringSetHash,
+  );
+}
+
+/// Case-granular kill-matrix judging (batch 4): runs *every*
+/// covering unit for [mutant], so killedByCases is the complete set
+/// of cases that kill it on their own. Returns null on an
+/// enumeration mismatch, like [_executeMutantCases].
+Future<MutantResult?> _executeMutantCasesMatrix(
+  String targetDir,
+  Mutant mutant,
+  String originalSource,
+  TestSelection selection,
+  CoveragePlan plan,
+  CoverageStats stats,
+) async {
+  final file = File(p.join(targetDir, mutant.file));
+  final sw = Stopwatch()..start();
+  final killedByCases = <TestCaseRef>[];
+  final killedByFiles = <String>{};
+  var compileError = false;
+  try {
+    await file.writeAsString(mutant.applyTo(originalSource));
+    for (final unit in plan.units) {
+      final (exitCode, output) = await _runUnit(targetDir, unit);
+      if (unit.isCase) {
+        stats.caseRuns++;
+      } else {
+        stats.fileUnitRuns++;
+      }
+      if (unit.isCase && output.contains('No tests ran')) {
+        return null;
+      }
+      if (exitCode == 0) continue;
+      if (looksLikeCompileError(output)) {
+        compileError = true;
+        break;
+      }
+      if (unit.isCase) {
+        killedByCases.add(unit.ref!);
+        killedByFiles.add(unit.ref!.file);
+      } else {
+        killedByFiles.add(unit.file!);
+      }
+    }
+  } finally {
+    await file.writeAsString(originalSource);
+    sw.stop();
+  }
+  final status = compileError
+      ? MutantStatus.compileError
+      : killedByFiles.isNotEmpty
+          ? MutantStatus.killed
+          : MutantStatus.survived;
+  return MutantResult(
+    mutant,
+    status,
+    false,
+    sw.elapsedMilliseconds,
+    coveredBy: selection.tests,
+    killedBy: status == MutantStatus.killed ? killedByFiles.toList() : const [],
+    fallback: selection.fallback,
+    statusReason: compileError ? 'compile error' : null,
+    completeKillSet: true,
+    coveredByCases: plan.coveringCases,
+    killedByCases: status == MutantStatus.killed ? killedByCases : const [],
+    caseGranular: true,
+    coveringSetHash: plan.coveringSetHash,
+  );
+}
+
 /// Builds the minimal mutation-testing-elements schema v2 report.
 Map<String, Object?> buildReport(
     String targetDir, RunSummary summary, Map<String, String> sources) {
@@ -860,6 +1362,15 @@ Map<String, Object?> buildReport(
               'statusReason': 'reused from cache',
             'coveredBy': r.coveredBy,
             if (r.killedBy.isNotEmpty) 'killedBy': r.killedBy,
+            if (r.caseGranular) ...{
+              'coverageGranularity': 'case',
+              'coveredByCases': [
+                for (final c in r.coveredByCases) c.toJson(),
+              ],
+              'killedByCases': [
+                for (final c in r.killedByCases) c.toJson(),
+              ],
+            },
           },
       ],
     };
@@ -871,6 +1382,8 @@ Map<String, Object?> buildReport(
     'files': files,
     if (summary.matrixSummary != null)
       'killMatrix': summary.matrixSummary!.toJson(),
+    if (summary.caseMatrixSummary != null)
+      'killMatrixCases': summary.caseMatrixSummary!.toJson(),
   };
 }
 

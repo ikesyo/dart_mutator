@@ -4,9 +4,22 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'cache.dart';
+import 'coverage.dart';
 import 'differ.dart';
 import 'generator.dart';
 import 'graph.dart';
+
+/// Per-case kill/cover counts for one test file (batch 4), from a
+/// `--coverage` run's recorded case data.
+class CaseStat {
+  CaseStat(this.name, {required this.kills, required this.covers});
+  final String name;
+  final int kills;
+  final int covers;
+
+  Map<String, Object?> toJson() =>
+      {'name': name, 'kills': kills, 'covers': covers};
+}
 
 /// One ranked test file from `select-tests`.
 class RankedTestFile {
@@ -16,6 +29,7 @@ class RankedTestFile {
     required this.kills,
     required this.covers,
     required this.reasons,
+    this.cases = const [],
   });
 
   final String file;
@@ -27,12 +41,19 @@ class RankedTestFile {
   final int covers;
   final List<String> reasons;
 
+  /// Case-level detail within this file, when the last run recorded
+  /// case data (`--coverage`). Files remain the primary output;
+  /// this only enriches `--format json`.
+  final List<CaseStat> cases;
+
   Map<String, Object?> toJson() => {
         'file': file,
         'group': group,
         'kills': kills,
         'covers': covers,
         'reasons': reasons,
+        if (cases.isNotEmpty)
+          'cases': [for (final c in cases) c.toJson()],
       };
 }
 
@@ -47,6 +68,7 @@ List<RankedTestFile> rankTestFiles({
   required Map<String, ({int kills, int covers})> stats,
   required List<String> graphSelected,
   required List<String> changedRelated,
+  Map<String, List<CaseStat>> caseStats = const {},
 }) {
   final ranked = <RankedTestFile>[];
   final included = <String>{};
@@ -63,7 +85,8 @@ List<RankedTestFile> rankTestFiles({
         group: 1,
         kills: e.value.kills,
         covers: e.value.covers,
-        reasons: ['killed ${e.value.kills} mutant(s) in changed functions']));
+        reasons: ['killed ${e.value.kills} mutant(s) in changed functions'],
+        cases: caseStats[e.key] ?? const []));
     included.add(e.key);
   }
 
@@ -79,12 +102,17 @@ List<RankedTestFile> rankTestFiles({
   for (final file in group2Files) {
     final covers = stats[file]?.covers ?? 0;
     ranked
-        .add(RankedTestFile(file, group: 2, kills: 0, covers: covers, reasons: [
-      if (covers > 0)
-        'covers $covers mutant(s) in changed functions'
-      else
-        'imports a changed file (import graph, no cached data)',
-    ]));
+        .add(RankedTestFile(file,
+            group: 2,
+            kills: 0,
+            covers: covers,
+            cases: caseStats[file] ?? const [],
+            reasons: [
+              if (covers > 0)
+                'covers $covers mutant(s) in changed functions'
+              else
+                'imports a changed file (import graph, no cached data)',
+            ]));
     included.add(file);
   }
 
@@ -95,6 +123,7 @@ List<RankedTestFile> rankTestFiles({
         group: 3,
         kills: stats[file]?.kills ?? 0,
         covers: stats[file]?.covers ?? 0,
+        cases: caseStats[file] ?? const [],
         reasons: ['changed in the diff or imports a changed file']));
     included.add(file);
   }
@@ -131,8 +160,14 @@ Future<SelectTestsResult> selectTests(
       ? (await _allLibFiles(targetDir)).toSet()
       : changedFiles.where((f) => f.startsWith('lib/')).toSet();
 
-  // In-scope mutants: (killedBy, coveredBy) pairs from run data.
-  final inScope = <({List<String> killedBy, List<String> coveredBy})>[];
+  // In-scope mutants: (killedBy, coveredBy) pairs from run data,
+  // plus case-level pairs when the last run recorded them.
+  final inScope = <({
+    List<String> killedBy,
+    List<String> coveredBy,
+    List<TestCaseRef> killedByCases,
+    List<TestCaseRef> coveredByCases,
+  })>[];
   var usedRunData = false;
 
   final reportFile =
@@ -156,6 +191,8 @@ Future<SelectTestsResult> selectTests(
             inScope.add((
               killedBy: _strings(m['killedBy']),
               coveredBy: _strings(m['coveredBy']),
+              killedByCases: TestCaseRef.listFromJson(m['killedByCases']),
+              coveredByCases: TestCaseRef.listFromJson(m['coveredByCases']),
             ));
           }
         }
@@ -174,6 +211,8 @@ Future<SelectTestsResult> selectTests(
       inScope.add((
         killedBy: entry.value.killedBy,
         coveredBy: entry.value.coveredBy,
+        killedByCases: entry.value.killedByCases,
+        coveredByCases: entry.value.coveredByCases,
       ));
     }
   }
@@ -200,6 +239,36 @@ Future<SelectTestsResult> selectTests(
     }
   }
 
+  // Case-level aggregation (batch 4): per test file, per case name.
+  final caseCounts = <String, Map<String, ({int kills, int covers})>>{};
+  void bumpCase(TestCaseRef ref, {bool kill = false}) {
+    final perFile = caseCounts.putIfAbsent(ref.file, () => {});
+    final cur = perFile[ref.name] ?? (kills: 0, covers: 0);
+    perFile[ref.name] = (
+      kills: cur.kills + (kill ? 1 : 0),
+      covers: cur.covers + (kill ? 0 : 1),
+    );
+  }
+
+  for (final m in inScope) {
+    for (final c in m.killedByCases) {
+      bumpCase(c, kill: true);
+    }
+    for (final c in m.coveredByCases) {
+      bumpCase(c);
+    }
+  }
+  final caseStats = <String, List<CaseStat>>{
+    for (final e in caseCounts.entries)
+      e.key: [
+        for (final c in e.value.entries)
+          CaseStat(c.key, kills: c.value.kills, covers: c.value.covers),
+      ]..sort((a, b) {
+          final byKills = b.kills.compareTo(a.kills);
+          return byKills != 0 ? byKills : a.name.compareTo(b.name);
+        }),
+  };
+
   // In fallback selections selectTestsFor returns the whole suite;
   // those files carry no signal, so only keep non-fallback selections.
   final preciseSelected = <String>{
@@ -219,6 +288,7 @@ Future<SelectTestsResult> selectTests(
     stats: stats,
     graphSelected: preciseSelected.toList(),
     changedRelated: changedRelated.toList(),
+    caseStats: caseStats,
   );
   return SelectTestsResult(ranked, usedRunData: usedRunData);
 }

@@ -133,6 +133,16 @@ String instrumentWithSchemata(
 /// most once per process (in-memory set), as `R<site>` / `I<site>`
 /// lines appended synchronously to the file named by the
 /// [probeFileEnvVar] environment variable.
+///
+/// The mutated parameter is typed `Object?`, not `T`: a mutant whose
+/// mutated expression has a *different* static type than the
+/// original (e.g. `int a * b` -> `a / b`, a double) must not make
+/// the instrumented file fail to compile — the probe only needs to
+/// evaluate the mutated value and compare it with `==`. (Batch 3's
+/// weak dry run never noticed because the pre-run compile check had
+/// already removed the one such mutant in the example; batch 4's
+/// per-case collection probes it and would have poisoned the whole
+/// file's instrumentation.)
 const probeSupportCode = '''
 import 'dart:io' as $probeIoPrefix;
 
@@ -140,7 +150,7 @@ final \$dartMutatorProbeSeen = <String>{};
 final String \$dartMutatorProbePath =
     $probeIoPrefix.Platform.environment['$probeFileEnvVar'] ?? '';
 
-T $probeFunction<T>(int site, T original, T mutated) {
+T $probeFunction<T>(int site, T original, Object? mutated) {
   if (\$dartMutatorProbePath.isNotEmpty) {
     final kind = original == mutated ? 'R\$site' : 'I\$site';
     if (\$dartMutatorProbeSeen.add(kind)) {
