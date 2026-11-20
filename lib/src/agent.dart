@@ -4,10 +4,7 @@ import 'runner.dart';
 /// Fix-hint kinds per mutator, for the agent reporter. The `fix` field
 /// is a short machine-readable kind; `fixHint` is the human sentence.
 (String, String) fixHintFor(String mutatorName) => switch (mutatorName) {
-      'RelationalBoundary' => (
-          'boundary',
-          'add a boundary-value test case'
-        ),
+      'RelationalBoundary' => ('boundary', 'add a boundary-value test case'),
       'LogicalOperator' => (
           'operands-differ',
           'add a test case where the operands differ'
@@ -23,6 +20,11 @@ import 'runner.dart';
       'BooleanLiteral' => (
           'both-outcomes',
           'assert both true and false outcomes'
+        ),
+      'MethodExpression' => (
+          'member-swap',
+          'assert which member result is used (rounding direction, '
+              'first vs last, before vs after, key vs value)'
         ),
       _ => ('strengthen-assertion', 'strengthen an assertion'),
     };
@@ -61,5 +63,6 @@ Map<String, Object?> buildAgentSummaryRecord(RunSummary summary) => {
       'compileError': summary.compileError,
       'reused': summary.reused,
       'executed': summary.executed,
+      'prechecked': summary.prechecked,
       'score': summary.scorePercent,
     };

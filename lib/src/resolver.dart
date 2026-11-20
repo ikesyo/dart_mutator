@@ -1,0 +1,156 @@
+import 'dart:io';
+
+import 'package:analyzer/dart/analysis/analysis_context.dart';
+import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
+import 'package:analyzer/dart/analysis/results.dart';
+import 'package:analyzer/diagnostic/diagnostic.dart';
+import 'package:analyzer/error/error.dart';
+import 'package:path/path.dart' as p;
+
+import 'mutant.dart';
+
+/// Error signature used for baseline-vs-mutant comparison: the error
+/// code's unique name plus its message text. Offsets are deliberately
+/// excluded — a mutant shifts offsets inside its function, and the
+/// same pre-existing error should still match.
+String errorSignature(AnalysisError error) => '${error.errorCode.uniqueName}: '
+    '${error.problemMessage.messageText(includeUrl: false)}';
+
+/// The signatures in [mutantSignatures] that are not accounted for
+/// by [baselineSignatures] (multiset difference). Returns the new
+/// signatures, in file order.
+List<String> newErrorSignatures(
+    List<String> baselineSignatures, List<String> mutantSignatures) {
+  final remaining = <String, int>{};
+  for (final sig in baselineSignatures) {
+    remaining.update(sig, (c) => c + 1, ifAbsent: () => 1);
+  }
+  final fresh = <String>[];
+  for (final sig in mutantSignatures) {
+    final count = remaining[sig] ?? 0;
+    if (count > 0) {
+      remaining[sig] = count - 1;
+    } else {
+      fresh.add(sig);
+    }
+  }
+  return fresh;
+}
+
+/// Resolved-unit access to a target package, via the public analyzer
+/// API (`AnalysisContextCollection`). Created once per run; the first
+/// resolution pays the context/SDK setup cost (seconds), later ones
+/// are tens of milliseconds.
+class ResolvedTarget {
+  ResolvedTarget._(this.targetDir, this._collection, this._context);
+
+  /// Absolute, normalized target package directory.
+  final String targetDir;
+  final AnalysisContextCollection _collection;
+  final AnalysisContext _context;
+
+  /// Creates a [ResolvedTarget] for [targetDir], or returns null when
+  /// the target has not been pub-get'ed (no
+  /// `.dart_tool/package_config.json`) — callers then fall back to
+  /// syntactic generation and skip the pre-run compile check.
+  /// [probeFile] is any target-relative Dart file inside the package,
+  /// used to locate the analysis context.
+  static Future<ResolvedTarget?> tryCreate(String targetDir,
+      {required String probeFile}) async {
+    final abs = p.normalize(p.absolute(targetDir));
+    if (!await File(p.join(abs, '.dart_tool', 'package_config.json'))
+        .exists()) {
+      return null;
+    }
+    try {
+      final collection = AnalysisContextCollection(includedPaths: [abs]);
+      final context = collection.contextFor(p.join(abs, probeFile));
+      return ResolvedTarget._(abs, collection, context);
+    } on Object {
+      return null;
+    }
+  }
+
+  String absolutePath(String targetRelative) =>
+      p.normalize(p.join(targetDir, targetRelative));
+
+  /// The resolved unit for [targetRelative], or null when the file is
+  /// not part of a library in this context (part files, missing files).
+  Future<ResolvedUnitResult?> resolvedUnit(String targetRelative) async {
+    final result = await _context.currentSession
+        .getResolvedUnit(absolutePath(targetRelative));
+    return result is ResolvedUnitResult ? result : null;
+  }
+
+  /// Severity-ERROR analysis errors of [targetRelative] as it
+  /// currently stands on disk, or null when it cannot be resolved.
+  Future<List<AnalysisError>?> errorsOf(String targetRelative) async {
+    final result = await resolvedUnit(targetRelative);
+    if (result == null) return null;
+    return result.errors.where((e) => e.severity == Severity.error).toList();
+  }
+
+  /// Tells the context that [targetRelative] changed on disk and
+  /// waits until a fresh session is available.
+  Future<void> fileChanged(String targetRelative) async {
+    _context.changeFile(absolutePath(targetRelative));
+    await _context.applyPendingFileChanges();
+  }
+
+  void dispose() => _collection.dispose();
+}
+
+/// Pre-run compile check: for each mutant, writes the mutated file in
+/// place, re-resolves it, and reports whether the mutant introduces
+/// NEW severity-ERROR analysis errors compared to the unmutated file.
+/// The file is always restored (and the context notified again).
+///
+/// Measured on this VM: ~45 ms per check after the first resolution,
+/// vs several seconds for a `dart test` run — see README.
+class PreChecker {
+  PreChecker(this._resolved);
+
+  final ResolvedTarget _resolved;
+  final _baselineErrors = <String, List<AnalysisError>?>{};
+
+  /// Total time spent in [check] calls and how many mutants were
+  /// checked, for cost reporting.
+  int totalCheckMs = 0;
+  int checkedCount = 0;
+
+  Future<List<AnalysisError>?> _baseline(String file) async {
+    if (!_baselineErrors.containsKey(file)) {
+      _baselineErrors[file] = await _resolved.errorsOf(file);
+    }
+    return _baselineErrors[file];
+  }
+
+  static List<String> _signatures(List<AnalysisError> errors) =>
+      errors.map(errorSignature).toList();
+
+  /// Returns the first new error's message when [mutant] does not
+  /// compile, or null when it compiles (or when the check is not
+  /// possible for this file, e.g. it cannot be resolved — then the
+  /// mutant is left for the test run to judge, as before batch 2).
+  Future<String?> check(Mutant mutant, String originalSource) async {
+    final baseline = await _baseline(mutant.file);
+    if (baseline == null) return null;
+    final sw = Stopwatch()..start();
+    final file = File(_resolved.absolutePath(mutant.file));
+    try {
+      await file.writeAsString(mutant.applyTo(originalSource));
+      await _resolved.fileChanged(mutant.file);
+      final errors = await _resolved.errorsOf(mutant.file);
+      if (errors == null) return null;
+      final fresh =
+          newErrorSignatures(_signatures(baseline), _signatures(errors));
+      return fresh.isEmpty ? null : fresh.first;
+    } finally {
+      await file.writeAsString(originalSource);
+      await _resolved.fileChanged(mutant.file);
+      sw.stop();
+      totalCheckMs += sw.elapsedMilliseconds;
+      checkedCount++;
+    }
+  }
+}

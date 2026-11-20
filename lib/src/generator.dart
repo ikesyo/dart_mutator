@@ -1,6 +1,9 @@
+import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
+import 'package:analyzer/dart/element/type.dart';
+import 'package:analyzer/source/line_info.dart';
 
 import 'mutant.dart';
 
@@ -29,18 +32,94 @@ const _operatorMutations = <TokenType, (String, String)>{
   TokenType.BAR_BAR: ('LogicalOperator', '&&'),
 };
 
-/// Generates mutants for [source] (the content of [filePath]).
+/// Member swaps for the `MethodExpression` mutator, keyed by the
+/// receiver's core category (see [_receiverCategory]). A member name
+/// maps to the replacement member name(s). These only fire when the
+/// receiver's *static type* is the matching dart:core type; a
+/// user-defined class with a same-named member, and `dynamic`
+/// receivers, are never mutated.
+const _memberSwaps = <String, Map<String, List<String>>>{
+  'num': {
+    'round': ['floor', 'ceil'],
+    'ceil': ['floor'],
+    'floor': ['ceil'],
+  },
+  'string': {
+    'startsWith': ['endsWith'],
+    'endsWith': ['startsWith'],
+    'toUpperCase': ['toLowerCase'],
+    'toLowerCase': ['toUpperCase'],
+    'isEmpty': ['isNotEmpty'],
+    'isNotEmpty': ['isEmpty'],
+  },
+  'iterable': {
+    'first': ['last'],
+    'last': ['first'],
+    'isEmpty': ['isNotEmpty'],
+    'isNotEmpty': ['isEmpty'],
+    'any': ['every'],
+    'every': ['any'],
+  },
+  'map': {
+    'containsKey': ['containsValue'],
+    'containsValue': ['containsKey'],
+    'isEmpty': ['isNotEmpty'],
+    'isNotEmpty': ['isEmpty'],
+  },
+  'datetime': {
+    'isBefore': ['isAfter'],
+    'isAfter': ['isBefore'],
+    'add': ['subtract'],
+    'subtract': ['add'],
+  },
+};
+
+/// The dart:core category of [type] for [_memberSwaps], or null when
+/// the type is not one of the supported core types. Only the exact
+/// core element (in `dart:core`) counts: `List`/`Set` count as
+/// iterable, user classes implementing core interfaces do not (their
+/// element is the user class, not the core one).
+String? receiverCategory(DartType? type) {
+  if (type == null) return null;
+  // This prototype pins analyzer ^7.7.1 and uses its (deprecated but
+  // functional) element model for receiver classification.
+  // ignore: deprecated_member_use
+  final element = type.element;
+  if (element == null) return null;
+  // ignore: deprecated_member_use
+  final library = element.library;
+  if (library == null || !library.isInSdk) return null;
+  return switch (element.name) {
+    'num' || 'int' || 'double' => 'num',
+    'String' => 'string',
+    'Iterable' || 'List' || 'Set' => 'iterable',
+    'Map' => 'map',
+    'DateTime' => 'datetime',
+    _ => null,
+  };
+}
+
+/// Generates mutants for [source] (the content of [filePath]) using
+/// only the syntactic AST. Typed (`MethodExpression`) mutators need
+/// static types, so they never fire on this path; the runner prefers
+/// [generateMutantsFromUnit] with a resolved unit when available.
 ///
 /// [filePath] is used verbatim in scope paths, so callers pass the
 /// target-package-relative path (e.g. `lib/pricing.dart`).
 List<Mutant> generateMutants(String filePath, String source) {
   if (isGeneratedFile(filePath)) return const [];
   final result = parseString(content: source, path: filePath);
-  if (result.errors.isNotEmpty) {
-    // Still walk what parsed; a broken file yields whatever mutants parse.
-  }
-  final unit = result.unit;
-  final lineInfo = result.lineInfo;
+  return generateMutantsFromUnit(
+      filePath, source, result.unit, result.lineInfo);
+}
+
+/// Generates mutants from an already-parsed [unit] of [filePath].
+/// When [unit] comes from a resolved unit, expression `staticType`s
+/// are present and the type-aware `MethodExpression` mutators fire;
+/// on a syntactic unit they silently produce nothing.
+List<Mutant> generateMutantsFromUnit(
+    String filePath, String source, CompilationUnit unit, LineInfo lineInfo) {
+  if (isGeneratedFile(filePath)) return const [];
   final mutants = <Mutant>[];
 
   void visit(AstNode node, List<AstNode> ancestors) {
@@ -102,6 +181,15 @@ List<Mutant> generateMutants(String filePath, String source) {
         length: node.length,
         mutatedNode: node,
       );
+    } else if (node is MethodInvocation) {
+      _typedMethodMutants(node, addMutant, source);
+    } else if (node is PropertyAccess) {
+      _typedPropertyMutants(
+          node.target, node.propertyName, node, addMutant);
+    } else if (node is PrefixedIdentifier) {
+      // `xs.isNotEmpty` with a simple-identifier target parses as a
+      // PrefixedIdentifier, not a PropertyAccess.
+      _typedPropertyMutants(node.prefix, node.identifier, node, addMutant);
     }
 
     for (final child in node.childEntities.whereType<AstNode>()) {
@@ -112,6 +200,81 @@ List<Mutant> generateMutants(String filePath, String source) {
   visit(unit, const []);
   return mutants;
 }
+
+typedef _AddMutant = void Function({
+  required String mutatorName,
+  required String original,
+  required String replacement,
+  required int offset,
+  required int length,
+  required AstNode mutatedNode,
+});
+
+/// Type-aware mutants on method calls: member swaps from
+/// [_memberSwaps] plus `abs()` removal on num receivers
+/// (`x.abs()` -> `x`).
+void _typedMethodMutants(
+    MethodInvocation node, _AddMutant addMutant, String source) {
+  final target = node.target;
+  if (target == null) return; // implicit `this`: never a core type here
+  final category = receiverCategory(target.staticType);
+  if (category == null) return;
+  final name = node.methodName.name;
+  if (category == 'num' &&
+      name == 'abs' &&
+      node.argumentList.arguments.isEmpty) {
+    addMutant(
+      mutatorName: 'MethodExpression',
+      original: source.substring(node.offset, node.end),
+      replacement: source.substring(target.offset, target.end),
+      offset: node.offset,
+      length: node.length,
+      mutatedNode: node,
+    );
+    return;
+  }
+  final swaps = _memberSwaps[category]?[name];
+  if (swaps == null) return;
+  for (final replacement in swaps) {
+    addMutant(
+      mutatorName: 'MethodExpression',
+      original: name,
+      replacement: replacement,
+      offset: node.methodName.offset,
+      length: node.methodName.length,
+      mutatedNode: node,
+    );
+  }
+}
+
+/// Type-aware mutants on property accesses (getters): `first`/`last`,
+/// `isEmpty`/`isNotEmpty` swaps from [_memberSwaps]. Handles both
+/// [PropertyAccess] (`(expr).first`) and [PrefixedIdentifier]
+/// (`xs.first`) shapes.
+void _typedPropertyMutants(Expression? target, SimpleIdentifier property,
+    AstNode node, _AddMutant addMutant) {
+  final category = receiverCategory(target?.staticType);
+  if (category == null) return;
+  final name = property.name;
+  final swaps = _memberSwaps[category]?[name];
+  if (swaps == null) return;
+  for (final replacement in swaps) {
+    addMutant(
+      mutatorName: 'MethodExpression',
+      original: name,
+      replacement: replacement,
+      offset: property.offset,
+      length: property.length,
+      mutatedNode: node,
+    );
+  }
+}
+
+/// Convenience for callers holding a [ResolvedUnitResult]: generate
+/// mutants from its unit and line info.
+List<Mutant> generateMutantsFromResolved(
+        String filePath, String source, ResolvedUnitResult result) =>
+    generateMutantsFromUnit(filePath, source, result.unit, result.lineInfo);
 
 class _Scope {
   _Scope(this.scopePath, this.functionName, this.functionNode);

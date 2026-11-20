@@ -12,6 +12,8 @@ class CacheEntry {
     this.testsHash, {
     this.killedBy = const [],
     this.coveredBy = const [],
+    this.complete = false,
+    this.statusReason,
   });
   final MutantStatus status;
   final String functionHash;
@@ -27,12 +29,28 @@ class CacheEntry {
   /// Test files selected (run) for the mutant.
   final List<String> coveredBy;
 
+  /// Whether [killedBy] is a *complete* kill set, from a
+  /// `--kill-matrix` run (each selected file ran separately). Only
+  /// meaningful for Killed entries: a Survived entry's empty kill set
+  /// and a CompileError entry are complete by construction (see
+  /// [hasCompleteKillSet]).
+  final bool complete;
+
+  /// For CompileError entries from the pre-run analyzer check: the
+  /// first new error message.
+  final String? statusReason;
+
+  /// Whether this entry's kill set can be trusted as complete.
+  bool get hasCompleteKillSet => complete || status != MutantStatus.killed;
+
   Map<String, Object?> toJson() => {
         'status': status.reportName,
         'functionHash': functionHash,
         'testsHash': testsHash,
         'killedBy': killedBy,
         'coveredBy': coveredBy,
+        'complete': complete,
+        if (statusReason != null) 'statusReason': statusReason,
       };
   static CacheEntry fromJson(Map<String, dynamic> json) => CacheEntry(
         MutantStatusName.fromReportName(json['status'] as String),
@@ -40,6 +58,8 @@ class CacheEntry {
         json['testsHash'] as String,
         killedBy: _stringList(json['killedBy']),
         coveredBy: _stringList(json['coveredBy']),
+        complete: json['complete'] == true,
+        statusReason: json['statusReason'] as String?,
       );
   static List<String> _stringList(Object? value) =>
       value is List ? value.whereType<String>().toList() : const [];
@@ -74,13 +94,21 @@ class ResultCache {
     return cache;
   }
 
+  /// Returns the cached entry for [mutant] when it may be reused.
+  ///
+  /// With [requireComplete] (a `--kill-matrix` run), a Killed entry
+  /// whose kill set is not complete is *not* reused: the matrix run
+  /// must re-execute it to learn the full kill set. A normal run may
+  /// reuse any entry — reusing a matrix entry keeps its complete
+  /// killedBy, so matrix data is never silently downgraded.
   CacheEntry? reusableFor(Mutant mutant, String testsHash,
-      {required bool force}) {
+      {required bool force, bool requireComplete = false}) {
     if (force) return null;
     final entry = entries[mutant.id];
     if (entry == null) return null;
     if (entry.functionHash != mutant.functionHash) return null;
     if (entry.testsHash != testsHash) return null;
+    if (requireComplete && !entry.hasCompleteKillSet) return null;
     return entry;
   }
 
@@ -90,6 +118,8 @@ class ResultCache {
     String testsHash, {
     List<String> killedBy = const [],
     List<String> coveredBy = const [],
+    bool complete = false,
+    String? statusReason,
   }) {
     entries[mutant.id] = CacheEntry(
       status,
@@ -97,6 +127,8 @@ class ResultCache {
       testsHash,
       killedBy: killedBy,
       coveredBy: coveredBy,
+      complete: complete,
+      statusReason: statusReason,
     );
   }
 
@@ -120,8 +152,9 @@ Future<String> hashFiles(String targetDir, Iterable<String> relPaths) async {
   final buffer = StringBuffer();
   for (final rel in sorted) {
     final file = File(p.join(targetDir, rel));
-    final contentHash =
-        await file.exists() ? sha256Hex(await file.readAsString()) : '<missing>';
+    final contentHash = await file.exists()
+        ? sha256Hex(await file.readAsString())
+        : '<missing>';
     buffer.write('$rel\n$contentHash\n');
   }
   return sha256Hex(buffer.toString());

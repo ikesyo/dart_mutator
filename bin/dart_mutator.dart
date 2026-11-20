@@ -6,23 +6,41 @@ import 'package:crypto/crypto.dart';
 import 'package:dart_mutator/src/agent.dart';
 import 'package:dart_mutator/src/gate.dart';
 import 'package:dart_mutator/src/runner.dart';
+import 'package:dart_mutator/src/select.dart';
 import 'package:path/path.dart' as p;
 import 'package:watcher/watcher.dart';
 
 void _usage() {
   stderr.writeln('Usage: dart_mutator [options] [target-dir]');
-  stderr.writeln('  --dir <dir>          target package (default: positional or .)');
-  stderr.writeln('  --since <ref>        only mutants in `git diff <ref>` ranges');
-  stderr.writeln('  --force              ignore cached results (still writes cache)');
-  stderr.writeln('  --no-baseline        skip the baseline (unmutated) test run');
-  stderr.writeln('  --threshold-break <n> fail the quality gate when the mutation '
+  stderr.writeln('       dart_mutator select-tests [options] [target-dir]');
+  stderr.writeln(
+      '  --dir <dir>          target package (default: positional or .)');
+  stderr.writeln(
+      '  --since <ref>        only mutants in `git diff <ref>` ranges');
+  stderr.writeln(
+      '  --force              ignore cached results (still writes cache)');
+  stderr
+      .writeln('  --no-baseline        skip the baseline (unmutated) test run');
+  stderr.writeln(
+      '  --threshold-break <n> fail the quality gate when the mutation '
       'score (0-100) is below <n>');
-  stderr.writeln('  --reporter agent     emit survivor records as JSONL on stdout '
+  stderr.writeln(
+      '  --reporter agent     emit survivor records as JSONL on stdout '
       '(summary/logs go to stderr)');
-  stderr.writeln('  --watch              rerun on .dart changes under lib/ and test/ '
+  stderr
+      .writeln('  --kill-matrix        run each selected test file separately '
+          'per mutant and summarise the kill matrix');
+  stderr.writeln(
+      '  --watch              rerun on .dart changes under lib/ and test/ '
       '(debounced, cache-reusing) until SIGINT');
   stderr.writeln('  --report <path>      JSON report path '
       '(default: <target>/reports/mutation/mutation.json)');
+  stderr.writeln('select-tests options:');
+  stderr
+      .writeln('  --since <ref>        rank tests for the changes since <ref> '
+          '(default: whole lib/)');
+  stderr.writeln('  --format files|json  output format (default: files, one '
+      'test file per line)');
   stderr.writeln('  -h, --help           this help');
   stderr.writeln('Exit codes: 0 = no survivors, gate ok; 1 = survivor(s) '
       'present (also set when the threshold gate fails; the summary says '
@@ -38,10 +56,15 @@ class _Options {
   var noBaseline = false;
   var reporterAgent = false;
   var watch = false;
+  var killMatrix = false;
   final positional = <String>[];
 }
 
 Future<void> main(List<String> args) async {
+  if (args.isNotEmpty && args.first == 'select-tests') {
+    exitCode = await _selectTests(args.sublist(1));
+    return;
+  }
   final opts = _Options();
   for (var i = 0; i < args.length; i++) {
     switch (args[i]) {
@@ -75,6 +98,8 @@ Future<void> main(List<String> args) async {
           return;
         }
         opts.reporterAgent = true;
+      case '--kill-matrix':
+        opts.killMatrix = true;
       case '--watch':
         opts.watch = true;
       case '-h':
@@ -120,6 +145,7 @@ Future<int> _runOnce(String target, _Options opts) async {
       since: opts.since,
       force: opts.force,
       noBaseline: opts.noBaseline,
+      killMatrix: opts.killMatrix,
       log: (m) => stderr.writeln(m),
     );
   } on BaselineFailure catch (e) {
@@ -131,8 +157,8 @@ Future<int> _runOnce(String target, _Options opts) async {
   }
 
   // JSON report (mutation-testing-elements schema v2, minimal).
-  final reportFile = File(
-      opts.reportPath ?? p.join(target, 'reports', 'mutation', 'mutation.json'));
+  final reportFile = File(opts.reportPath ??
+      p.join(target, 'reports', 'mutation', 'mutation.json'));
   await reportFile.parent.create(recursive: true);
   await reportFile.writeAsString(const JsonEncoder.withIndent('  ')
       .convert(buildReport(target, summary, sources)));
@@ -154,6 +180,26 @@ Future<int> _runOnce(String target, _Options opts) async {
     print('  compileError: ${summary.compileError}');
     print('  reused:       ${summary.reused}');
     print('  executed:     ${summary.executed}');
+    if (summary.prechecked > 0) {
+      print('  prechecked:   ${summary.prechecked} (compile errors found '
+          'by the analyzer, no test run spent)');
+    }
+    final matrix = summary.matrixSummary;
+    if (matrix != null) {
+      print('Kill matrix (file granularity):');
+      if (matrix.isEmpty) {
+        print('  (nothing to report)');
+      }
+      for (final f in matrix.detectsNothing) {
+        print('  detects nothing: $f');
+      }
+      for (final (file, by) in matrix.subsumed) {
+        print('  subsumed: $file (kill set is a strict subset of $by)');
+      }
+      for (final group in matrix.duplicates) {
+        print('  duplicates: ${group.join(', ')}');
+      }
+    }
     if (score != null) {
       print('  score:        ${score.toStringAsFixed(1)}% '
           '(killed / (killed + survived), compile errors excluded)');
@@ -194,9 +240,8 @@ Future<Map<String, String>> _dartFileHashes(String target) async {
     if (!await dir.exists()) continue;
     await for (final e in dir.list(recursive: true)) {
       if (e is File && e.path.endsWith('.dart')) {
-        hashes[e.path] = sha256
-            .convert(utf8.encode(await e.readAsString()))
-            .toString();
+        hashes[e.path] =
+            sha256.convert(utf8.encode(await e.readAsString())).toString();
       }
     }
   }
@@ -269,5 +314,64 @@ Future<int> _watch(String target, _Options opts) async {
     await s.cancel();
   }
   stderr.writeln('[watch] stopped');
+  return 0;
+}
+
+/// `select-tests` subcommand: prints the test files most likely to be
+/// affected by the changes since `--since <ref>` (or the whole lib/),
+/// ranked by recorded kills, then coverage, then change proximity.
+/// Default output is one file per line, ready for
+/// `dart test $(dart_mutator select-tests --since main)`.
+Future<int> _selectTests(List<String> args) async {
+  String? dir;
+  String? since;
+  var format = 'files';
+  final positional = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    switch (args[i]) {
+      case '--dir':
+        dir = args[++i];
+      case '--since':
+        since = args[++i];
+      case '--format':
+        format = args[++i];
+        if (format != 'files' && format != 'json') {
+          stderr.writeln('--format must be files or json, got: $format');
+          return 2;
+        }
+      case '-h':
+      case '--help':
+        _usage();
+        return 0;
+      default:
+        if (args[i].startsWith('--')) {
+          stderr.writeln('unknown option: ${args[i]}');
+          _usage();
+          return 2;
+        }
+        positional.add(args[i]);
+    }
+  }
+  final target =
+      p.absolute(dir ?? (positional.isNotEmpty ? positional[0] : '.'));
+  if (!await Directory(target).exists()) {
+    stderr.writeln('target not found: $target');
+    return 2;
+  }
+  final result = await selectTests(
+    target,
+    since: since,
+    log: (m) => stderr.writeln(m),
+  );
+  if (format == 'json') {
+    print(jsonEncode({
+      'usedRunData': result.usedRunData,
+      'groups': [for (final r in result.ranked) r.toJson()],
+    }));
+  } else {
+    for (final r in result.ranked) {
+      print(r.file);
+    }
+  }
   return 0;
 }
