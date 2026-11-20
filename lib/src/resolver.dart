@@ -153,4 +153,31 @@ class PreChecker {
       checkedCount++;
     }
   }
+
+  /// Whole-source variant of [check], used by mutation schemata to
+  /// validate an instrumented file before trusting it: writes
+  /// [newSource] over [file], re-resolves, and diffs the errors
+  /// against the unmutated file's baseline. Returns a record
+  /// `(checked, firstNewError)`: `checked` is false when the check
+  /// could not be performed at all (file not resolvable) — callers
+  /// that need the guarantee (schemata) must treat that as failure.
+  /// The file is always restored to [originalSource].
+  Future<(bool, String?)> checkSource(
+      String file, String newSource, String originalSource) async {
+    final baseline = await _baseline(file);
+    if (baseline == null) return (false, null);
+    final diskFile = File(_resolved.absolutePath(file));
+    try {
+      await diskFile.writeAsString(newSource);
+      await _resolved.fileChanged(file);
+      final errors = await _resolved.errorsOf(file);
+      if (errors == null) return (false, null);
+      final fresh =
+          newErrorSignatures(_signatures(baseline), _signatures(errors));
+      return (true, fresh.isEmpty ? null : fresh.first);
+    } finally {
+      await diskFile.writeAsString(originalSource);
+      await _resolved.fileChanged(file);
+    }
+  }
 }

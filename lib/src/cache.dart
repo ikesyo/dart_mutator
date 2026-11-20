@@ -14,6 +14,7 @@ class CacheEntry {
     this.coveredBy = const [],
     this.complete = false,
     this.statusReason,
+    this.origin = 'classic',
   });
   final MutantStatus status;
   final String functionHash;
@@ -40,6 +41,14 @@ class CacheEntry {
   /// first new error message.
   final String? statusReason;
 
+  /// How the verdict was produced: `classic` (in-place + test run),
+  /// `precheck` (analyzer compile check), `schemata` (driver run,
+  /// with classic re-verification for apparent survivors), or `weak`
+  /// (weak-mutation dry run). Final verdicts are reused across
+  /// modes; the origin is informational. Entries written before
+  /// batch 3 have no origin and read back as `classic`.
+  final String origin;
+
   /// Whether this entry's kill set can be trusted as complete.
   bool get hasCompleteKillSet => complete || status != MutantStatus.killed;
 
@@ -51,6 +60,7 @@ class CacheEntry {
         'coveredBy': coveredBy,
         'complete': complete,
         if (statusReason != null) 'statusReason': statusReason,
+        'origin': origin,
       };
   static CacheEntry fromJson(Map<String, dynamic> json) => CacheEntry(
         MutantStatusName.fromReportName(json['status'] as String),
@@ -60,6 +70,7 @@ class CacheEntry {
         coveredBy: _stringList(json['coveredBy']),
         complete: json['complete'] == true,
         statusReason: json['statusReason'] as String?,
+        origin: json['origin'] as String? ?? 'classic',
       );
   static List<String> _stringList(Object? value) =>
       value is List ? value.whereType<String>().toList() : const [];
@@ -120,6 +131,7 @@ class ResultCache {
     List<String> coveredBy = const [],
     bool complete = false,
     String? statusReason,
+    String origin = 'classic',
   }) {
     entries[mutant.id] = CacheEntry(
       status,
@@ -129,6 +141,7 @@ class ResultCache {
       coveredBy: coveredBy,
       complete: complete,
       statusReason: statusReason,
+      origin: origin,
     );
   }
 

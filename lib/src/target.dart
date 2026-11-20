@@ -54,3 +54,13 @@ Future<bool> isFlutterTarget(String targetDir) async {
   if (flutter) return ('flutter', ['test', ...testFiles]);
   return (Platform.resolvedExecutable, ['test', ...testFiles]);
 }
+
+/// Heuristic for compile errors in test-runner output (documented
+/// in the README): `dart test` reports a mutant that does not
+/// compile with a compiler `Error:` line, usually together with
+/// `Failed to load` / `Compilation failed`. Plain test failures
+/// (expect mismatches) do not contain `Error:`.
+bool looksLikeCompileError(String output) =>
+    output.contains('Compilation failed') ||
+    output.contains('Failed to load') ||
+    RegExp(r'(^|\n)[^\n]*Error:').hasMatch(output);

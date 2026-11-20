@@ -11,6 +11,8 @@ import 'graph.dart';
 import 'matrix.dart';
 import 'mutant.dart';
 import 'resolver.dart';
+import 'schemata.dart';
+import 'schemata_session.dart';
 import 'target.dart';
 
 class MutantResult {
@@ -25,6 +27,7 @@ class MutantResult {
     this.prechecked = false,
     this.statusReason,
     this.completeKillSet = false,
+    this.origin = 'classic',
   });
   final Mutant mutant;
   MutantStatus status;
@@ -55,11 +58,73 @@ class MutantResult {
   /// Whether [killedBy] is a complete kill set (matrix-derived, or
   /// trivially complete for Survived/CompileError).
   final bool completeKillSet;
+
+  /// How the verdict was produced: `classic`, `precheck`,
+  /// `schemata`, or `weak` (see [CacheEntry.origin]). Final verdicts
+  /// are reused across modes.
+  final String origin;
+}
+
+/// Counters for a `--schemata` run, accumulated by the runner.
+class SchemataStats {
+  /// Mutants killed directly by a driver run.
+  int killedByDriver = 0;
+
+  /// Apparent survivors (all driver runs passed) that were
+  /// re-verified with a classic in-place run, per the trust rule.
+  int reverified = 0;
+
+  /// Of the re-verified, how many the classic run judged differently
+  /// (i.e. not Survived). Expected to be 0 on healthy test suites.
+  int flips = 0;
+
+  /// Driver processes run for mutants (excluding compiles and the
+  /// per-driver baseline runs), and their total wall time.
+  int driverRuns = 0;
+  int totalDriverMs = 0;
+
+  /// Total one-time `dart compile jit-snapshot` time.
+  int totalCompileMs = 0;
+
+  /// Eligible mutants that still took the classic path (no session,
+  /// or a driver was unavailable for one of their test files).
+  int classicFallbacks = 0;
+
+  /// At least one driver ran from source because its JIT snapshot
+  /// could not be built.
+  bool plainFallback = false;
+}
+
+/// Counters for a `--weak` run, accumulated by the runner.
+class WeakStats {
+  /// Probed mutants in files whose dry run succeeded.
+  int probed = 0;
+
+  /// Of the probed mutants, how many were reached by at least one
+  /// selected test, and how many were infected.
+  int reached = 0;
+  int infected = 0;
+
+  /// Mutants decided Survived by weak mutation, split by reason.
+  int decidedNotInfected = 0;
+  int decidedNotReached = 0;
+
+  /// Dry-run driver processes used.
+  int dryRuns = 0;
+
+  int get decided => decidedNotInfected + decidedNotReached;
 }
 
 class RunSummary {
-  RunSummary(this.results, {this.matrixSummary, this.killsByTest});
+  RunSummary(this.results,
+      {this.matrixSummary, this.killsByTest, this.schemataStats, this.weakStats});
   final List<MutantResult> results;
+
+  /// Schemata counters, present only for `--schemata` runs.
+  final SchemataStats? schemataStats;
+
+  /// Weak-mutation counters, present only for `--weak` runs.
+  final WeakStats? weakStats;
 
   /// Kill-matrix summary, present only for `--kill-matrix` runs.
   final MatrixSummary? matrixSummary;
@@ -80,8 +145,16 @@ class RunSummary {
   /// cost no test run and do not count as executed.
   int get prechecked => results.where((r) => r.prechecked).length;
 
-  /// Mutants a test run was actually spent on.
-  int get executed => results.where((r) => !r.reused && !r.prechecked).length;
+  /// Mutants decided by weak mutation (origin `weak`); they cost no
+  /// mutant test run.
+  int get weakDecided => results.where((r) => r.origin == 'weak').length;
+
+  /// Mutants a test run was actually spent on. Weak-decided mutants
+  /// are excluded (the dry run is not a mutant run); schemata
+  /// mutants count, since a driver process ran for each.
+  int get executed => results
+      .where((r) => !r.reused && !r.prechecked && r.origin != 'weak')
+      .length;
 
   /// Mutation score in percent (CompileError excluded), or null when
   /// no mutant was killed or survived.
@@ -97,15 +170,6 @@ class BaselineFailure implements Exception {
   @override
   String toString() => 'baseline test run failed';
 }
-
-/// Heuristic for compile errors (documented in the README): `dart test`
-/// reports a mutant that does not compile with a compiler `Error:` line,
-/// usually together with `Failed to load` / `Compilation failed`. Plain
-/// test failures (expect mismatches) do not contain `Error:`.
-bool looksLikeCompileError(String output) =>
-    output.contains('Compilation failed') ||
-    output.contains('Failed to load') ||
-    RegExp(r'(^|\n)[^\n]*Error:').hasMatch(output);
 
 Future<List<String>> discoverLibFiles(String targetDir) async {
   final libDir = Directory(p.join(targetDir, 'lib'));
@@ -141,12 +205,21 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 ///
 /// With [killMatrix], each executed mutant runs each selected test
 /// file separately and records the complete killedBy set.
+///
+/// With [schemata] (pure Dart VM targets only), eligible mutants of
+/// a file are judged by per-mutant driver processes running a
+/// once-compiled JIT snapshot of an instrumented file; apparent
+/// survivors are re-verified classically (see README). With [weak],
+/// a probe dry run decides reached-but-uninfected and unreached
+/// probed mutants as Survived without a mutant run.
 Future<RunSummary> runMutationTesting(
   String targetDir, {
   String? since,
   bool force = false,
   bool noBaseline = false,
   bool killMatrix = false,
+  bool schemata = false,
+  bool weak = false,
   void Function(String message)? log,
 }) async {
   final libFiles = await discoverLibFiles(targetDir);
@@ -175,6 +248,8 @@ Future<RunSummary> runMutationTesting(
       force: force,
       noBaseline: noBaseline,
       killMatrix: killMatrix,
+      schemata: schemata,
+      weak: weak,
       log: log,
     );
   } finally {
@@ -191,6 +266,8 @@ Future<RunSummary> _run(
   required bool force,
   required bool noBaseline,
   required bool killMatrix,
+  required bool schemata,
+  required bool weak,
   required void Function(String message)? log,
 }) async {
   final cache = await ResultCache.load(targetDir);
@@ -269,23 +346,100 @@ Future<RunSummary> _run(
   }
 
   final executedResults = <Mutant, MutantResult>{};
-  for (final mutant in toExecute) {
-    final selection = selections[mutant.file]!;
-    final source = sources[mutant.file]!;
+  final schemataStats = SchemataStats();
+  final weakStats = WeakStats();
+  void slog(String m) => log?.call(m);
 
-    // Pre-run compile check: a mutant that introduces new analyzer
-    // errors is a CompileError and costs no test run.
-    if (preChecker != null) {
-      final error = await preChecker.check(mutant, source);
+  // Schemata and weak mutation are pure-Dart-VM only; Flutter targets
+  // keep the classic path. --kill-matrix is rejected together with
+  // --schemata by the CLI; guard here too.
+  final useSchemata = schemata && !flutter && !killMatrix;
+  if (schemata && flutter) {
+    log?.call('schemata is VM-only: flutter target uses the classic path');
+  }
+  if (schemata && killMatrix) {
+    log?.call('schemata is not combined with --kill-matrix in this '
+        'prototype: using the classic path');
+  }
+  final useWeak = weak && !flutter;
+  if (weak && flutter) {
+    log?.call('weak mutation is VM-only: flutter target skips it');
+  }
+
+  // Group the mutants to execute by file, in first-appearance order.
+  // Per file the phases are: pre-check, weak dry run, schemata
+  // session, classic runs — each phase restores the file before the
+  // next begins.
+  final filesInOrder = <String>[];
+  final byFile = <String, List<Mutant>>{};
+  for (final m in toExecute) {
+    byFile.putIfAbsent(m.file, () {
+      filesInOrder.add(m.file);
+      return <Mutant>[];
+    }).add(m);
+  }
+
+  for (final file in filesInOrder) {
+    final selection = selections[file]!;
+    final source = sources[file]!;
+    var pending = byFile[file]!;
+
+    void record(MutantResult result) {
+      cache.store(
+        result.mutant,
+        result.status,
+        selectedHashes[file]!,
+        killedBy: result.killedBy,
+        coveredBy: result.coveredBy,
+        // A matrix run stores complete kill sets; a normal run stores
+        // its file-set killedBy as incomplete. (For non-Killed
+        // statuses the flag is moot: CacheEntry.hasCompleteKillSet
+        // treats them as complete by construction.)
+        complete: result.completeKillSet,
+        statusReason: result.statusReason,
+        origin: result.origin,
+      );
+      executedResults[result.mutant] = result;
+      log?.call('  ${result.mutant.file}:${result.mutant.line} '
+          '${result.mutant.mutatorName} ${result.mutant.original} -> '
+          '${result.mutant.replacement}: ${result.status.reportName}'
+          '${result.origin != 'classic' ? ' [${result.origin}]' : ''}'
+          '${result.fallback ? ' (fallback: whole suite)' : ''}'
+          '${killMatrix && result.killedBy.isNotEmpty ? ' killedBy: ${result.killedBy.join(', ')}' : ''}');
+    }
+
+    Future<MutantResult> classicResult(Mutant mutant) async {
+      if (killMatrix && !selection.fallback) {
+        return _executeMutantMatrix(
+            targetDir, mutant, source, selection, flutter);
+      }
+      final status =
+          await _executeMutant(targetDir, mutant, source, selection, flutter);
+      return MutantResult(
+        mutant,
+        status.$1,
+        false,
+        status.$2,
+        coveredBy: selection.tests,
+        killedBy:
+            status.$1 == MutantStatus.killed ? selection.tests : const [],
+        fallback: selection.fallback,
+        statusReason:
+            status.$1 == MutantStatus.compileError ? 'compile error' : null,
+        completeKillSet: status.$1 != MutantStatus.killed,
+      );
+    }
+
+    // --- Pre-run compile check (batch 2): a mutant that introduces
+    // new analyzer errors is a CompileError and costs no test run.
+    final afterPrecheck = <Mutant>[];
+    for (final mutant in pending) {
+      String? error;
+      if (preChecker != null) {
+        error = await preChecker.check(mutant, source);
+      }
       if (error != null) {
-        cache.store(
-          mutant,
-          MutantStatus.compileError,
-          selectedHashes[mutant.file]!,
-          coveredBy: selection.tests,
-          statusReason: error,
-        );
-        executedResults[mutant] = MutantResult(
+        record(MutantResult(
           mutant,
           MutantStatus.compileError,
           false,
@@ -295,55 +449,224 @@ Future<RunSummary> _run(
           prechecked: true,
           statusReason: error,
           completeKillSet: true,
+          origin: 'precheck',
+        ));
+        log?.call('    pre-check: $error');
+      } else {
+        afterPrecheck.add(mutant);
+      }
+    }
+    pending = afterPrecheck;
+
+    // --- Weak mutation: one probe dry run per file decides probed
+    // mutants that no selected test infects (or reaches).
+    if (useWeak && pending.isNotEmpty) {
+      final probed = pending.where(weakEligible).toList();
+      if (probed.isNotEmpty) {
+        final dry = await runWeakDryRun(
+          targetDir: targetDir,
+          libFile: file,
+          originalSource: source,
+          probed: probed,
+          testFiles: selection.tests,
+          dartExe: Platform.resolvedExecutable,
+          log: slog,
         );
-        log?.call('  ${mutant.file}:${mutant.line} ${mutant.mutatorName} '
-            '${mutant.original} -> ${mutant.replacement}: CompileError '
-            '(pre-check, no test run): $error');
-        continue;
+        if (dry != null) {
+          weakStats.dryRuns += dry.runs;
+          weakStats.probed += probed.length;
+          final indexOf = <String, int>{
+            for (final (i, m) in probed.indexed) m.id: i,
+          };
+          final remaining = <Mutant>[];
+          for (final mutant in pending) {
+            final i = indexOf[mutant.id];
+            if (i == null) {
+              remaining.add(mutant);
+              continue;
+            }
+            final reached = dry.reached.contains(i);
+            final infected = dry.infected.contains(i);
+            if (reached) weakStats.reached++;
+            if (infected) weakStats.infected++;
+            switch (weakVerdict(reached: reached, infected: infected)) {
+              case WeakVerdict.infected:
+                remaining.add(mutant);
+              case WeakVerdict.notInfected:
+                weakStats.decidedNotInfected++;
+                record(MutantResult(
+                  mutant,
+                  MutantStatus.survived,
+                  false,
+                  0,
+                  coveredBy: selection.tests,
+                  fallback: selection.fallback,
+                  statusReason: 'weak: not infected',
+                  completeKillSet: true,
+                  origin: 'weak',
+                ));
+              case WeakVerdict.notReached:
+                weakStats.decidedNotReached++;
+                record(MutantResult(
+                  mutant,
+                  MutantStatus.survived,
+                  false,
+                  0,
+                  coveredBy: selection.tests,
+                  fallback: selection.fallback,
+                  statusReason: 'weak: not reached',
+                  completeKillSet: true,
+                  origin: 'weak',
+                ));
+            }
+          }
+          pending = remaining;
+        }
       }
     }
 
-    final MutantResult result;
-    if (killMatrix && !selection.fallback) {
-      result = await _executeMutantMatrix(
-          targetDir, mutant, source, selection, flutter);
-    } else {
-      final status =
-          await _executeMutant(targetDir, mutant, source, selection, flutter);
-      final killedBy =
-          status.$1 == MutantStatus.killed ? selection.tests : const <String>[];
-      result = MutantResult(
-        mutant,
-        status.$1,
-        false,
-        status.$2,
-        coveredBy: selection.tests,
-        killedBy: killedBy,
-        fallback: selection.fallback,
-        statusReason:
-            status.$1 == MutantStatus.compileError ? 'compile error' : null,
-        completeKillSet: status.$1 != MutantStatus.killed,
-      );
+    // --- Schemata session, then classic runs for the rest. Apparent
+    // survivors and driver-less mutants are deferred until after
+    // the session closes (classic runs rewrite the file, which must
+    // not happen while the instrumented file is in place).
+    var classicPending = pending;
+    if (useSchemata && pending.isNotEmpty) {
+      final eligible = pending
+          .where((m) => schemataEligible(m) && !selection.fallback)
+          .toList();
+      final ineligible =
+          pending.where((m) => !eligible.contains(m)).toList();
+      if (eligible.isNotEmpty && ineligible.isNotEmpty) {
+        log?.call('  $file: ${ineligible.length} mutant(s) are not '
+            'schemata-eligible (const context or whole-suite '
+            'fallback) and take the classic path');
+      }
+      SchemataFileSession? session;
+      if (eligible.isNotEmpty) {
+        if (preChecker == null) {
+          log?.call('  $file: schemata skipped (no resolved types: '
+              'the instrumented file cannot be safety-checked)');
+          schemataStats.classicFallbacks += eligible.length;
+        } else {
+          session = await SchemataFileSession.prepare(
+            targetDir: targetDir,
+            libFile: file,
+            originalSource: source,
+            mutants: eligible,
+            packageName: graph.packageName,
+            safetyCheck: (newSource) =>
+                preChecker.checkSource(file, newSource, source),
+            dartExe: Platform.resolvedExecutable,
+            log: slog,
+          );
+          if (session == null) {
+            schemataStats.classicFallbacks += eligible.length;
+          }
+        }
+      }
+      if (session != null) {
+        final toReverify = <(Mutant, int)>[];
+        final deferredClassic = <Mutant>[];
+        try {
+          for (final mutant in eligible) {
+            final killingTests = <String>[];
+            var compileErrorSeen = false;
+            var driverUnavailable = false;
+            var timedOut = false;
+            var driverMs = 0;
+            for (final testFile in selection.tests) {
+              final run = await session.runMutant(mutant, testFile);
+              if (run == null) {
+                driverUnavailable = true;
+                break;
+              }
+              driverMs += run.durationMs;
+              if (run.timedOut) {
+                timedOut = true;
+                killingTests.add(testFile);
+                break;
+              }
+              if (run.exitCode != 0) {
+                if (looksLikeCompileError(run.output)) {
+                  compileErrorSeen = true;
+                  break;
+                }
+                killingTests.add(testFile);
+              }
+            }
+            if (driverUnavailable) {
+              deferredClassic.add(mutant);
+              schemataStats.classicFallbacks++;
+            } else if (compileErrorSeen) {
+              record(MutantResult(
+                mutant,
+                MutantStatus.compileError,
+                false,
+                driverMs,
+                coveredBy: selection.tests,
+                fallback: selection.fallback,
+                statusReason:
+                    'schemata: driver run reported a compile error',
+                completeKillSet: true,
+                origin: 'schemata',
+              ));
+            } else if (killingTests.isNotEmpty) {
+              schemataStats.killedByDriver++;
+              record(MutantResult(
+                mutant,
+                MutantStatus.killed,
+                false,
+                driverMs,
+                coveredBy: selection.tests,
+                killedBy: killingTests,
+                fallback: selection.fallback,
+                statusReason: timedOut
+                    ? 'schemata: driver run timed out (treated as killed)'
+                    : null,
+                completeKillSet: true,
+                origin: 'schemata',
+              ));
+            } else {
+              // Trust rule: a passing driver run is NOT trusted as
+              // Survived; re-verify classically after the session.
+              toReverify.add((mutant, driverMs));
+            }
+          }
+        } finally {
+          schemataStats.driverRuns += session.driverRuns;
+          schemataStats.totalDriverMs += session.totalDriverMs;
+          schemataStats.totalCompileMs += session.totalCompileMs;
+          schemataStats.plainFallback =
+              schemataStats.plainFallback || session.usedPlainFallback;
+          await session.close();
+        }
+        for (final (mutant, driverMs) in toReverify) {
+          schemataStats.reverified++;
+          final classic = await classicResult(mutant);
+          if (classic.status != MutantStatus.survived) {
+            schemataStats.flips++;
+          }
+          record(MutantResult(
+            mutant,
+            classic.status,
+            false,
+            driverMs + classic.durationMs,
+            coveredBy: classic.coveredBy,
+            killedBy: classic.killedBy,
+            fallback: classic.fallback,
+            statusReason: classic.statusReason,
+            completeKillSet: classic.completeKillSet,
+            origin: 'schemata',
+          ));
+        }
+        classicPending = [...ineligible, ...deferredClassic];
+      } else {
+        classicPending = pending;
+      }
     }
-    cache.store(
-      mutant,
-      result.status,
-      selectedHashes[mutant.file]!,
-      killedBy: result.killedBy,
-      coveredBy: selection.tests,
-      // A matrix run stores complete kill sets; a normal run stores
-      // its file-set killedBy as incomplete. (For non-Killed statuses
-      // the flag is moot: CacheEntry.hasCompleteKillSet treats them
-      // as complete by construction.)
-      complete: result.completeKillSet,
-      statusReason: result.statusReason,
-    );
-    executedResults[mutant] = result;
-    log?.call('  ${mutant.file}:${mutant.line} ${mutant.mutatorName} '
-        '${mutant.original} -> ${mutant.replacement}: '
-        '${result.status.reportName}'
-        '${selection.fallback ? ' (fallback: whole suite)' : ''}'
-        '${killMatrix && result.killedBy.isNotEmpty ? ' killedBy: ${result.killedBy.join(', ')}' : ''}');
+    for (final mutant in classicPending) {
+      record(await classicResult(mutant));
+    }
   }
   await cache.save();
 
@@ -377,6 +700,7 @@ Future<RunSummary> _run(
                   cachedEntries[mutant]!.statusReason != null,
           statusReason: cachedEntries[mutant]!.statusReason,
           completeKillSet: cachedEntries[mutant]!.hasCompleteKillSet,
+          origin: cachedEntries[mutant]!.origin,
         )
       else
         executedResults[mutant]!,
@@ -396,8 +720,13 @@ Future<RunSummary> _run(
     matrixSummary = computeMatrixSummary(killsByTest, covered);
   }
 
-  return RunSummary(results,
-      matrixSummary: matrixSummary, killsByTest: killsByTest);
+  return RunSummary(
+    results,
+    matrixSummary: matrixSummary,
+    killsByTest: killsByTest,
+    schemataStats: schemata ? schemataStats : null,
+    weakStats: weak ? weakStats : null,
+  );
 }
 
 /// Generates mutants for one lib file, preferring the resolved unit
@@ -524,6 +853,7 @@ Map<String, Object?> buildReport(
             'location': _location(source, r.mutant),
             'status': r.status.reportName,
             'duration': r.durationMs,
+            if (r.origin != 'classic') 'origin': r.origin,
             if (r.statusReason != null)
               'statusReason': r.statusReason
             else if (r.reused)

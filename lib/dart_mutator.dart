@@ -11,5 +11,7 @@ export 'src/matrix.dart';
 export 'src/mutant.dart';
 export 'src/resolver.dart';
 export 'src/runner.dart';
+export 'src/schemata.dart';
+export 'src/schemata_session.dart';
 export 'src/select.dart';
 export 'src/target.dart';

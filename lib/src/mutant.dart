@@ -37,6 +37,10 @@ class Mutant {
     required this.functionHash,
     required this.functionName,
     required this.functionSource,
+    required this.nodeOffset,
+    required this.mutatedExpression,
+    required this.inConstContext,
+    required this.probeEligible,
   });
 
   /// Position-independent identity:
@@ -77,6 +81,37 @@ class Mutant {
   /// Source text of the enclosing function/method declaration.
   /// Used by the agent reporter; never part of the mutant identity.
   final String functionSource;
+
+  /// Start offset of the whole mutated *expression* node (the
+  /// [BinaryExpression], [BooleanLiteral], [MethodInvocation] or
+  /// property access whose source is [mutatedExpression] after the
+  /// change). Batch 3 (schemata / weak probes) rewrites this whole
+  /// span; [offset]/[length] remain the smaller span the classic
+  /// in-place path replaces.
+  final int nodeOffset;
+
+  /// Source text of the mutated expression as a whole: the mutated
+  /// node's source with this mutant's replacement applied inside it
+  /// (e.g. `a - b` for the `+` -> `-` mutant on `a + b`).
+  final String mutatedExpression;
+
+  /// True when the mutated node sits in a const context (const
+  /// variable initializer, annotation, default parameter value,
+  /// constant pattern, enum constant argument, const constructor
+  /// creation / collection literal). Such sites cannot be rewritten
+  /// as a runtime conditional, so schemata and weak probes skip them.
+  final bool inConstContext;
+
+  /// True when this mutant is a [BinaryExpression] operator mutant
+  /// whose operands are side-effect-free (identifiers, literals,
+  /// property accesses, and pure combinations of those — no method
+  /// invocations anywhere). Only probe-eligible mutants take part in
+  /// weak mutation's infection probes.
+  final bool probeEligible;
+
+  /// The original expression node's source text within [source].
+  String originalExpression(String source) =>
+      source.substring(nodeOffset, endOffset);
 
   String applyTo(String source) =>
       source.replaceRange(offset, offset + length, replacement);

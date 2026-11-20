@@ -157,6 +157,14 @@ List<Mutant> generateMutantsFromUnit(
         functionName: scope.functionName,
         functionSource:
             source.substring(scope.functionNode.offset, scope.functionNode.end),
+        nodeOffset: mutatedNode.offset,
+        mutatedExpression: source.substring(mutatedNode.offset, offset) +
+            replacement +
+            source.substring(offset + length, mutatedNode.end),
+        inConstContext: _inConstContext(chain),
+        probeEligible: mutatedNode is BinaryExpression &&
+            isSideEffectFreeOperand(mutatedNode.leftOperand) &&
+            isSideEffectFreeOperand(mutatedNode.rightOperand),
       ));
     }
 
@@ -275,6 +283,66 @@ void _typedPropertyMutants(Expression? target, SimpleIdentifier property,
 List<Mutant> generateMutantsFromResolved(
         String filePath, String source, ResolvedUnitResult result) =>
     generateMutantsFromUnit(filePath, source, result.unit, result.lineInfo);
+
+/// Whether any node in [chain] (the mutated node's ancestors,
+/// inclusive) puts the node in a const context: an annotation, a
+/// default parameter value, a constant pattern, an enum constant's
+/// arguments, a `const` variable declaration list, a `const`
+/// instance creation, or a `const` collection literal. Expressions
+/// in those positions must be compile-time constants, so a runtime
+/// conditional (schemata) or probe call (weak mutation) cannot be
+/// substituted there.
+bool _inConstContext(List<AstNode> chain) {
+  for (final node in chain) {
+    if (node is Annotation ||
+        node is DefaultFormalParameter ||
+        node is Pattern ||
+        node is EnumConstantDeclaration) {
+      return true;
+    }
+    if (node is VariableDeclarationList && node.keyword?.lexeme == 'const') {
+      return true;
+    }
+    if (node is InstanceCreationExpression &&
+        node.keyword?.lexeme == 'const') {
+      return true;
+    }
+    if (node is TypedLiteral && node.constKeyword != null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether [expression] is free of side effects for weak-mutation
+/// probing: identifiers, literals, property accesses (getters such
+/// as `.length` / `.isEmpty` — treated as pure by the prototype's
+/// documented restriction), parenthesised expressions, prefix
+/// expressions, and binary expressions combining those. Any method
+/// invocation (or index access, assignment, cascade, ...) anywhere
+/// inside disqualifies the expression, because the probe evaluates
+/// the mutated form as well and must not run user code twice.
+bool isSideEffectFreeOperand(Expression expression) {
+  return switch (expression) {
+    SimpleIdentifier() => true,
+    IntegerLiteral() ||
+            DoubleLiteral() ||
+            StringLiteral() ||
+            BooleanLiteral() ||
+            NullLiteral() =>
+      true,
+    PrefixedIdentifier() => true,
+    PropertyAccess(:final target) =>
+      target != null && isSideEffectFreeOperand(target),
+    ParenthesizedExpression(:final expression) =>
+      isSideEffectFreeOperand(expression),
+    PrefixExpression(:final operand) => isSideEffectFreeOperand(operand),
+    BinaryExpression(:final leftOperand, :final rightOperand) =>
+      isSideEffectFreeOperand(leftOperand) &&
+          isSideEffectFreeOperand(rightOperand),
+    _ => false,
+  };
+}
 
 class _Scope {
   _Scope(this.scopePath, this.functionName, this.functionNode);

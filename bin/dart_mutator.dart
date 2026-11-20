@@ -31,6 +31,15 @@ void _usage() {
       .writeln('  --kill-matrix        run each selected test file separately '
           'per mutant and summarise the kill matrix');
   stderr.writeln(
+      '  --schemata           judge eligible mutants with per-mutant '
+      'driver processes over a once-compiled JIT snapshot (VM targets '
+      'only; apparent survivors are re-verified classically; cannot be '
+      'combined with --kill-matrix)');
+  stderr.writeln(
+      '  --weak               weak mutation: a probe dry run decides '
+      'probed mutants no test infects (or reaches) as Survived without '
+      'a mutant run');
+  stderr.writeln(
       '  --watch              rerun on .dart changes under lib/ and test/ '
       '(debounced, cache-reusing) until SIGINT');
   stderr.writeln('  --report <path>      JSON report path '
@@ -57,6 +66,8 @@ class _Options {
   var reporterAgent = false;
   var watch = false;
   var killMatrix = false;
+  var schemata = false;
+  var weak = false;
   final positional = <String>[];
 }
 
@@ -100,6 +111,10 @@ Future<void> main(List<String> args) async {
         opts.reporterAgent = true;
       case '--kill-matrix':
         opts.killMatrix = true;
+      case '--schemata':
+        opts.schemata = true;
+      case '--weak':
+        opts.weak = true;
       case '--watch':
         opts.watch = true;
       case '-h':
@@ -115,6 +130,12 @@ Future<void> main(List<String> args) async {
         }
         opts.positional.add(args[i]);
     }
+  }
+  if (opts.schemata && opts.killMatrix) {
+    stderr.writeln('--schemata cannot be combined with --kill-matrix');
+    _usage();
+    exitCode = 2;
+    return;
   }
   final target = p.absolute(
       opts.dir ?? (opts.positional.isNotEmpty ? opts.positional[0] : '.'));
@@ -146,6 +167,8 @@ Future<int> _runOnce(String target, _Options opts) async {
       force: opts.force,
       noBaseline: opts.noBaseline,
       killMatrix: opts.killMatrix,
+      schemata: opts.schemata,
+      weak: opts.weak,
       log: (m) => stderr.writeln(m),
     );
   } on BaselineFailure catch (e) {
@@ -184,6 +207,25 @@ Future<int> _runOnce(String target, _Options opts) async {
       print('  prechecked:   ${summary.prechecked} (compile errors found '
           'by the analyzer, no test run spent)');
     }
+    final weakStats = summary.weakStats;
+    if (weakStats != null && weakStats.probed > 0) {
+      print('  weak:         ${weakStats.probed} probed '
+          '(${weakStats.reached} reached, ${weakStats.infected} infected), '
+          '${weakStats.decided} decided without a run '
+          '(not infected: ${weakStats.decidedNotInfected}, '
+          'not reached: ${weakStats.decidedNotReached})');
+    }
+    final schemataStats = summary.schemataStats;
+    if (schemataStats != null) {
+      print('  schemata:     ${schemataStats.killedByDriver} killed by '
+          'driver runs (${schemataStats.driverRuns} runs, '
+          '${schemataStats.totalDriverMs} ms), '
+          '${schemataStats.reverified} apparent survivor(s) re-verified '
+          'classically (${schemataStats.flips} flipped), '
+          'compile ${schemataStats.totalCompileMs} ms'
+          '${schemataStats.classicFallbacks > 0 ? ', ${schemataStats.classicFallbacks} classic fallback(s)' : ''}'
+          '${schemataStats.plainFallback ? ', plain-driver fallback used' : ''}');
+    }
     final matrix = summary.matrixSummary;
     if (matrix != null) {
       print('Kill matrix (file granularity):');
@@ -217,6 +259,7 @@ Future<int> _runOnce(String target, _Options opts) async {
       for (final r in survivors) {
         print('  - ${r.mutant.file}:${r.mutant.line} ${r.mutant.mutatorName} '
             '${r.mutant.original} -> ${r.mutant.replacement}'
+            '${r.origin == 'weak' && r.statusReason != null ? ' [${r.statusReason}]' : ''}'
             '${r.reused ? ' (reused)' : ''}');
       }
     }
@@ -266,6 +309,14 @@ bool _hashesEqual(Map<String, String> a, Map<String, String> b) {
 /// taken at the start of the last run — a write + restore cycle leaves
 /// every hash unchanged, a real edit changes at least one.
 Future<int> _watch(String target, _Options opts) async {
+  if (opts.schemata || opts.weak) {
+    // Deliberate: watch mode always uses the classic path (schemata
+    // sessions and weak dry runs are per-invocation machinery).
+    stderr.writeln('[watch] --schemata/--weak are ignored in watch '
+        'mode; watch uses the classic path');
+    opts.schemata = false;
+    opts.weak = false;
+  }
   var stop = false;
   var rerunRequested = false;
   var running = false;

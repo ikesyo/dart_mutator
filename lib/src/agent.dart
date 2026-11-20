@@ -64,5 +64,6 @@ Map<String, Object?> buildAgentSummaryRecord(RunSummary summary) => {
       'reused': summary.reused,
       'executed': summary.executed,
       'prechecked': summary.prechecked,
+      'weakDecided': summary.weakDecided,
       'score': summary.scorePercent,
     };
