@@ -1,0 +1,15 @@
+name: cart_example
+description: Minimal real Flutter demo target for dart_mutator (batch 6) - a cart logic class plus a tiny widget using it, with plain and widget tests.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
