@@ -7,3 +7,4 @@ example/pubspec.lock
 example/.dart_tool/
 example/.dart_mutator/
 example/reports/
+example_flutter/build/

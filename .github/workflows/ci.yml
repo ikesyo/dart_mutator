@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.13.3
+      - name: Pub get
+        run: dart pub get
+      - name: Analyze
+        run: dart analyze
+      - name: Unit tests
+        run: dart test
+      - name: example_plugin package
+        working-directory: example_plugin
+        run: |
+          dart pub get
+          dart analyze
+          dart test
+      - name: Smoke run on example/
+        run: |
+          (cd example && dart pub get)
+          set +e
+          dart run bin/dart_mutator.dart example > smoke.txt 2>&1
+          code=$?
+          set -e
+          cat smoke.txt
+          test "$code" -eq 1
+          grep -Eq 'killed:\s+27$' smoke.txt
+          grep -Eq 'survived:\s+3$' smoke.txt
+          grep -Eq 'compileError:\s+1$' smoke.txt
+          grep -Eq 'score:\s+90\.0%' smoke.txt
