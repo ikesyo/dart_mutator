@@ -1,0 +1,16 @@
+name: dart_mutator_example_plugin
+description: Example plugins for dart_mutator (batch 5) - an integer-literal mutator plugin, a survivors reporter plugin, and a composed entrypoint that runs the tool with the mutator plugin.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  analyzer: ^7.7.1
+  dart_mutator:
+    path: ..
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.8
