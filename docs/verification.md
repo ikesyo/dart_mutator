@@ -1,0 +1,217 @@
+# Verification records
+
+[Back to README](../README.md)
+
+Per-batch measured results that are records of whole runs (tool
+test counts, example totals, regression checks), the Flutter
+verification status, the demo package, and the repository
+layout. Topic-specific measurements live in the matching topic
+file: [mutators.md](mutators.md), [execution.md](execution.md),
+[schemata-and-weak.md](schemata-and-weak.md),
+[coverage.md](coverage.md), [reporting.md](reporting.md),
+[plugins.md](plugins.md).
+
+Timings are from a shared, throttled VM where one `dart test`
+invocation costs a few seconds; treat them as relative, not absolute.
+
+## Flutter (naive)
+
+When the target's `pubspec.yaml` depends on `flutter:` from the SDK,
+the test command becomes `flutter test <selected files>` instead of
+`dart test <selected files>` (baseline included); mutant generation
+is unchanged. For Flutter targets the resolved-unit path needs the
+Flutter SDK's Dart — when it cannot resolve, the syntactic fallback
+applies.
+
+**Verification status:** there is no Flutter SDK in the development
+VM, so this is verified by unit tests (detection + command
+construction) and an end-to-end run against a fake `flutter`
+executable on PATH that logs its arguments and delegates to
+`dart test` on a dependency-stripped copy (real `dart test` refuses
+an unresolvable Flutter SDK dependency outright). That run invoked
+`flutter test` 31 times — 1 baseline with all 3 selected files, then
+one invocation per executed mutant with exactly its selected test
+file — and produced the same verdicts as the Dart run. **Real
+Flutter SDK verification is still pending.**
+
+Measured (batch 2, fake executable):
+
+Flutter (fake executable, see the Flutter section): 31 logged
+invocations — `flutter test test/pricing_test.dart
+test/stats_test.dart test/tax_test.dart` once for the baseline, then
+`flutter test <one selected file>` per executed mutant (15 stats +
+11 pricing + 4 tax; the pre-checked CompileError mutant cost no
+invocation) — with the same verdicts as the Dart run (27/3/1).
+
+## Batch verification records
+
+### Batch 1 (2026-11-20, Dart SDK 3.13.3, this VM)
+
+Tool itself:
+
+- `dart test` — **21 tests, all passed** (12 pre-batch-1 + 9 new)
+- `dart analyze` — **No issues found**
+
+Demo on `example/` (15 mutants: 11 in `lib/pricing.dart`, 4 in
+`lib/tax.dart`):
+
+| run | total | killed | survived | compileError | reused | executed | wall |
+|---|---|---|---|---|---|---|---|
+| 1st run (cold cache) | 15 | 13 | 2 | 0 | 0 | 15 | ~32 s |
+| 2nd run (immediate) | 15 | 13 | 2 | 0 | **15** | **0** | ~11 s (tool start-up only; no test runs, no baseline) |
+
+Survivors, as designed: `lib/pricing.dart:27 RelationalBoundary >= -> >`
+and `lib/pricing.dart:40 LogicalOperator || -> &&`. Exit code 1.
+Score 86.7%. The report's `coveredBy` / `killedBy` list
+`test/pricing_test.dart` for pricing mutants and `test/tax_test.dart`
+for tax mutants. (The cold run took ~32 s for 15 mutants, vs ~60 s
+for 11 mutants before test selection: each mutant now runs one test
+file instead of the whole suite.)
+
+### Batch 2
+
+Tool itself:
+
+- `dart test` — **36 tests, all passed** (21 pre-batch-2 + 15 new:
+  flutter detection/command, error-signature diff, select-tests
+  ranking, matrix summary, cache completeness, typed generation and
+  the pre-check against the example)
+- `dart analyze` — **No issues found**
+
+Demo on `example/` (31 mutants: 11 pricing, 4 tax, 16 stats — of
+which 13 are `MethodExpression` typed mutants):
+
+| run | total | killed | survived | compileError | reused | executed | prechecked | wall |
+|---|---|---|---|---|---|---|---|---|
+| 1st run (cold cache) | 31 | 27 | 3 | 1 | 0 | 30 | 1 | ~56 s |
+| 2nd run (immediate) | 31 | 27 | 3 | 1 | **31** | **0** | 1 | ~16 s (no test runs, no baseline) |
+
+Survivors: the two deliberate pricing gaps (unchanged from batch 1)
+plus the deliberate typed survivor `lib/stats.dart:24
+MethodExpression x.abs() -> x`. Score 90.0%, exit code 1.
+
+Batch 1 regression checks (all re-run for batch 2):
+
+- Pricing/tax verdicts unchanged (same killed/survived counts and
+  the same two survivors); second run reuses all 31.
+- Baseline: a scratch copy with a broken expectation aborts with
+  **exit code 4**, writes no report, and leaves all lib files
+  byte-identical (md5 verified).
+- Threshold: score is now 90.0%, so `--threshold-break 90` passes
+  and `--threshold-break 95` fails the gate (stderr
+  `QUALITY GATE FAILED`), as expected.
+- Agent reporter: 3 survivor JSONL records (the new one has
+  `fix: member-swap`) plus the summary record.
+- Cache granularity: appending a comment to `test/tax_test.dart` in
+  a scratch copy re-executes only the 4 tax mutants
+  (**reused 27 / executed 4**).
+
+### Batch 3
+
+Tool itself:
+
+- `dart test` — **54 tests, all passed** (36 pre-batch-3 + 18 new:
+  mutant metadata for schemata/weak, const-context flagging, probe
+  eligibility, instrumentation shape incl. nesting and same-node
+  chaining, probe output parsing, weak verdict table, driver
+  generation)
+- `dart analyze` — **No issues found**
+
+Classic regression (batch 1+2 behaviour, re-measured): example
+verdicts unchanged (**27 killed / 3 survived / 1 CompileError**,
+score 90.0%, exit 1, wall ~55 s cold); second run **reused 31 /
+executed 0**; `--since HEAD` on a clean tree considers 0 mutants;
+`select-tests`, `--reporter agent` and `--kill-matrix --force`
+(27/3/1) all still work; a broken-expectation fixture still aborts
+with **exit code 4** at the baseline.
+
+### Batch 4
+
+Tool itself:
+
+- `dart test` — **81 tests, all passed** (54 pre-batch-4 + 27 new:
+  case enumeration incl. fallback triggers, anchored `--name`
+  patterns, FileCoverage validity, covering plans, cache case
+  fields and covering-set reuse rules, the probe `Object?` fix)
+- `dart analyze` — **No issues found**
+
+Classic regression (no `--coverage`): example verdicts unchanged
+(**27 killed / 3 survived / 1 CompileError**, score 90.0%); second
+run **reused 31 / executed 0**.
+
+### Batch 5
+
+Tool itself:
+
+- `dart test` — **95 tests, all passed** (81 pre-batch-5 + 14 new:
+  proposal -> Mutant conversion incl. mutator-name namespacing and
+  astPath/functionHash equality with the built-in on the same node,
+  validation skip counts, the reporter-plugin runner incl. env
+  vars, ordering and the timeout path)
+- `dart analyze` — **No issues found** (root package and
+  `example_plugin/`; the example plugin's own 4 tests pass)
+
+Classic regression (scratch copy of `example/`): verdicts
+unchanged (**27 killed / 3 survived / 1 CompileError**, score
+90.0%, exit 1); second run **reused 31 / executed 0**; a
+broken-expectation copy still aborts at the baseline with
+**exit code 4**.
+
+## Layout
+
+```
+bin/dart_mutator.dart     thin wrapper over runDartMutator (lib/src/cli.dart)
+lib/src/cli.dart          CLI (args, summaries, agent JSONL, watch mode, select-tests) as the library function runDartMutator
+lib/src/plugin.dart       batch 5: MutatorPlugin / MutatorContext / MutatorProposal (custom mutators)
+lib/src/reporter_plugin.dart  batch 5: reporter-plugin subprocess runner (stdin JSON, env, stderr relay, failure contract)
+lib/src/mutant.dart       Mutant type, statuses, sha256 helper
+lib/src/generator.dart    AST mutant generation (syntactic + type-aware), scope/AST paths, function hash + source, plugin proposal conversion
+lib/src/resolver.dart     resolved units (AnalysisContextCollection) + pre-run compile check
+lib/src/target.dart       Flutter detection + test command construction
+lib/src/graph.dart        static import graph + test-file selection
+lib/src/select.dart       select-tests ranking (pure) + data loading
+lib/src/matrix.dart       kill-matrix summary computation (pure)
+lib/src/gate.dart         score / threshold / baseline decision logic
+lib/src/agent.dart        agent reporter records (JSONL)
+lib/src/differ.dart       unified-diff (-U0) parsing + `git diff` runner
+lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness, case coverage data)
+lib/src/runner.dart       discovery, baseline, pre-check, execution (in-place + restore), report builder
+lib/src/schemata.dart     schemata/probe instrumentation (pure text transforms), eligibility, probe parsing, driver source
+lib/src/schemata_session.dart  driver compile/run machinery, safety checks, weak dry runs, per-case coverage collection
+lib/src/coverage.dart     batch 4: static test-case enumeration, coverage data model, covering plans (pure)
+test/generator_test.dart  unit tests: generation, identity, diff, heuristic
+test/batch1_test.dart     unit tests: graph selection, gate, baseline decision, cache granularity, agent records
+test/batch2_test.dart     unit tests: flutter detection/command, ranking, matrix summary, cache completeness, typed mutators + pre-check on the example
+test/batch3_test.dart     unit tests: schemata/probe instrumentation shape, eligibility, probe eligibility, weak verdict logic, driver generation
+test/batch4_test.dart     unit tests: case enumeration, --name patterns, coverage data model + plans, case cache fields, probe type-widening fix
+test/batch5_test.dart     unit tests: proposal -> Mutant conversion + validation, reporter-plugin runner
+example/                  demo target package (see below)
+example_plugin/           batch 5 demos: integer-literal mutator plugin + composed entrypoint, survivors reporter plugin (own package, own tests)
+```
+
+## Demo: `example/`
+
+A small pricing package whose tests (all passing on the original
+code) deliberately leave two gaps: the boundary value of
+`freeShipping` (`>=` -> `>` survives) and the mixed inputs of
+`promoEligible` (`||` -> `&&` survives). A second lib file,
+`lib/tax.dart`, has its own `test/tax_test.dart`; neither test file
+imports the other lib file, so test selection is observable in the
+run log (`lib/pricing.dart: selected tests: test/pricing_test.dart`,
+`lib/tax.dart: selected tests: test/tax_test.dart`).
+
+Batch 2 added `lib/stats.dart` (with `test/stats_test.dart`) for the
+typed mutators: rounding, `abs()`, `first`, `any`, `containsKey`,
+`isAfter`, `add`, `startsWith`, `toUpperCase` on core types. Its one
+deliberate survivor is the `abs()` removal in `magnitude` (only
+positive inputs are tested); its `productAsInt` (`int` `*` -> `/`)
+mutant is the pre-check's demonstration — a `double` returned as
+`int` does not compile. `stats.dart` also defines a user class
+`Counter` with `first`/`round()` members and a `dynamic` receiver
+function to prove same-named members are *not* mutated.
+
+```sh
+cd example && dart pub get && cd ..
+dart run bin/dart_mutator.dart example   # first run: executes everything
+dart run bin/dart_mutator.dart example   # second run: reuses everything
+```
