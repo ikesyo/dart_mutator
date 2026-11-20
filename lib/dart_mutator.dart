@@ -3,6 +3,7 @@ library;
 
 export 'src/agent.dart';
 export 'src/cache.dart';
+export 'src/cli.dart';
 export 'src/coverage.dart';
 export 'src/differ.dart';
 export 'src/gate.dart';
@@ -10,6 +11,7 @@ export 'src/generator.dart';
 export 'src/graph.dart';
 export 'src/matrix.dart';
 export 'src/mutant.dart';
+export 'src/plugin.dart';
 export 'src/resolver.dart';
 export 'src/runner.dart';
 export 'src/schemata.dart';
