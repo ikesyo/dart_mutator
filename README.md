@@ -20,6 +20,11 @@ or only implement coarsely:
    judged by per-mutant driver processes — and weak mutation
    (`--weak`) — a probe dry run that decides mutants no test
    infects (or reaches) as Survived without a mutant run.
+6. **Batch 4 additions:** per-test-case coverage (`--coverage`) —
+   test cases are enumerated statically, per-case reach is collected
+   with the batch 3 probes, and probed mutants are judged by running
+   only the cases that reach them (or decided without a run when no
+   case reaches them).
 
 Local prototype only; not published anywhere.
 
@@ -30,7 +35,7 @@ Local prototype only; not published anywhere.
 | Diff-driven: `--since <ref>` runs only mutants touched by `git diff` | `--since <ref>` runs `git diff -U0 <ref> -- '*.dart'`, parses the new-side line ranges, and only runs/reports mutants on changed lines of changed `lib/` files |
 | Position-independent mutant identity (`file + scope path + AST path + mutator + replacement`) | Mutant `id = scopePath \| astPath \| mutator \| original->replacement`. `scopePath` is `file::[Class::]function`; `astPath` is the sequence of AST node types + child indices from the enclosing function node down to the mutated node. No line, column, or offset is in the id |
 | Result reuse keyed by the hash of the enclosing function | Each cache entry stores `functionHash` = SHA-256 (package:crypto) of the enclosing function node's source text, plus a hash of the test files *selected for that mutant* (see below). An entry is reused only if **both** match; a reused mutant never triggers a test run |
-| Per-test coverage (run only the tests that can kill a mutant) | File-granularity version: a static import graph selects the `*_test.dart` files that transitively import the mutated lib file, and only those are run per mutant. Per-test-*case* coverage is still not done |
+| Per-test coverage (run only the tests that can kill a mutant) | Two levels: a static import graph selects the `*_test.dart` files that transitively import the mutated lib file; with `--coverage` (batch 4), probe-eligible mutants are narrowed further to the individual test *cases* that reach them |
 | Baseline (tests must pass before mutants mean anything) | Selected tests run once on the unmutated code whenever at least one mutant will be executed; failure aborts with exit code 4 (mirroring mutator) and no report is written. `--no-baseline` skips it |
 | Thresholds / quality gate | `--threshold-break <n>`: gate fails when the mutation score (killed / (killed + survived), CompileError excluded) is below `n` |
 | Agent reporter (`--reporter agent`) | JSONL survivor records for coding agents: mutant, enclosing function source, selected tests, and a mutator-derived fix hint |
@@ -48,12 +53,12 @@ Local prototype only; not published anywhere.
   does not.
 - `killedBy` is file-*set* granularity: when several selected test
   files run in one invocation for a mutant, all of them are recorded
-  as the killing set. It does not identify individual test cases.
+  as the killing set. Under `--coverage` (batch 4) the report
+  additionally carries `coveredByCases` / `killedByCases` for
+  case-granular mutants, but the default run stays file-level.
 
 ## What is intentionally NOT done
 
-- **Per-test-case coverage** — selection is per test *file* (above),
-  and the kill matrix is per test file too.
 - **Plugins** (custom mutators).
 - **Flutter, beyond the naive version** — a Flutter target is
   detected and its tests run with `flutter test`, but this has only
@@ -304,6 +309,82 @@ injected names, or the probe-instrumented file fails the same
 no-new-errors safety check, weak is skipped for that file (logged)
 and its mutants run normally.
 
+## Per-test-case coverage (`--coverage`)
+
+Batch 4 upgrades the granularity for probe-eligible mutants from
+test *files* to test *cases*. Opt-in; VM targets only (Flutter
+targets keep file-level behaviour, as for schemata/weak); ignored
+in watch mode.
+
+**Static enumeration.** Each selected test file's cases are
+enumerated from its AST: `test(...)` / `testWidgets(...)` calls in
+`main` whose first argument is a plain string literal, with literal
+`group('...')` nesting joined by single spaces — exactly the full
+names `package:test` reports and `--name` matches. Enumeration is
+all-or-nothing per file: a non-literal case/group name anywhere, a
+test/group call inside a loop, a conditional, or a helper function,
+or a file with no `main`/no literal cases flips the whole file to
+**fallback** (it then contributes whole-file units only, exactly
+the pre-batch-4 behaviour). A partially known case list would
+silently corrupt covering sets, so there is no partial mode.
+
+**Collection.** Per (lib file, test file) pair, the batch 3 probe
+instrumentation is written in place once and every enumerated case
+is run separately — `dart test <file> --name '^<full name>$'`
+(every regex metacharacter escaped, anchored at both ends) — each
+with its own probe file, recording which probe sites that case
+reached. The per-case runs go through `dart test` subprocesses, not
+the schemata driver: the driver relies on package:test's program
+bootstrap, which offers no name filter, and driving test_core's
+Loader/Engine directly means re-assembling what `dart test` builds
+on APIs that are not stable across test_core versions. A case run
+that fails on probed-but-unmutated code, matches no test at
+runtime, or hits a compile error in the instrumented file abandons
+collection for that file (nothing is cached for the pair) — the
+instrumentation is never trusted over the tests themselves.
+
+**Judging.** A mutant whose covering set (union over its selected
+files) is empty is decided **Survived** without a run
+(`statusReason: coverage: not reached`, origin `coverage`).
+Otherwise it is judged by running only its covering units —
+single cases, plus whole-file units for fallback files — in
+kill-fast order (stop at the first killing unit; Survived requires
+every covering unit to pass). With `--kill-matrix`, every covering
+unit runs and `killedByCases` is the complete case-level kill set;
+the summary then also prints a case-granularity kill matrix
+(detects-nothing / subsumed / duplicates over cases, reusing the
+file-level computation). A case unit that matches no test at
+runtime means the enumeration lied: that mutant falls back to
+file-level judging. With `--schemata`, coverage contributes only
+the not-reached decision; judging stays at file granularity.
+Precedence with `--weak` is structural: the weak phase runs first
+and decides the mutants it can, so with both flags the not-reached
+decisions carry the weak reason.
+
+**Data model and cache.** Only probe-eligible mutants (the
+side-effect-free binary-expression sites) have case-level data;
+all other mutants keep file-level `coveredBy`/`killedBy`, and the
+report says so per mutant (`coverageGranularity: case` plus
+`coveredByCases`/`killedByCases` are present only for
+case-granular ones). The agent reporter includes `coveredByCases`
+for case-granular survivors — those are exactly the tests to
+strengthen — and `select-tests --format json` gains per-case
+kill/cover counts when the last run recorded them. Coverage data
+is cached in the same `cache.json` (format version 3), keyed by
+lib file + test file, and is valid per mutant while the test
+file's content hash and the mutant's enclosing-function hash both
+match: editing a test case invalidates only that (lib, test)
+pair's data, editing a lib function only that function's mutants.
+A case-granular Survived verdict is keyed to a hash of its
+covering unit set and is reused only while the current covering
+set hashes the same; a case-granular Killed is valid generally
+(its killing case is recorded). One fix fell out of this batch:
+the probe helper's mutated parameter is now typed `Object?`, so a
+mutant whose mutated expression has a different static type
+(`int a * b` -> `a / b`) no longer makes the probe-instrumented
+file fail to compile — batch 3's weak dry run never noticed
+because the pre-check had already removed the one such mutant.
+
 ## Test-file selection (import graph)
 
 For every Dart file under `lib/` and `test/`, the directives
@@ -434,6 +515,8 @@ dart run bin/dart_mutator.dart <target-package-dir> --reporter agent
 dart run bin/dart_mutator.dart <target-package-dir> --kill-matrix
 dart run bin/dart_mutator.dart <target-package-dir> --schemata
 dart run bin/dart_mutator.dart <target-package-dir> --weak
+dart run bin/dart_mutator.dart <target-package-dir> --coverage
+dart run bin/dart_mutator.dart <target-package-dir> --coverage --kill-matrix
 dart run bin/dart_mutator.dart <target-package-dir> --watch
 dart run bin/dart_mutator.dart --dir <target-package-dir> --report out.json
 dart run bin/dart_mutator.dart select-tests <target-package-dir> --since HEAD
@@ -456,14 +539,16 @@ lib/src/matrix.dart       kill-matrix summary computation (pure)
 lib/src/gate.dart         score / threshold / baseline decision logic
 lib/src/agent.dart        agent reporter records (JSONL)
 lib/src/differ.dart       unified-diff (-U0) parsing + `git diff` runner
-lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness)
+lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness, case coverage data)
 lib/src/runner.dart       discovery, baseline, pre-check, execution (in-place + restore), report builder
 lib/src/schemata.dart     schemata/probe instrumentation (pure text transforms), eligibility, probe parsing, driver source
-lib/src/schemata_session.dart  driver compile/run machinery, safety checks, weak dry runs
+lib/src/schemata_session.dart  driver compile/run machinery, safety checks, weak dry runs, per-case coverage collection
+lib/src/coverage.dart     batch 4: static test-case enumeration, coverage data model, covering plans (pure)
 test/generator_test.dart  unit tests: generation, identity, diff, heuristic
 test/batch1_test.dart     unit tests: graph selection, gate, baseline decision, cache granularity, agent records
 test/batch2_test.dart     unit tests: flutter detection/command, ranking, matrix summary, cache completeness, typed mutators + pre-check on the example
 test/batch3_test.dart     unit tests: schemata/probe instrumentation shape, eligibility, probe eligibility, weak verdict logic, driver generation
+test/batch4_test.dart     unit tests: case enumeration, --name patterns, coverage data model + plans, case cache fields, probe type-widening fix
 example/                  demo target package (see below)
 ```
 
@@ -734,3 +819,71 @@ main runs):
 
 Watch: `--watch --schemata --weak` prints that both flags are
 ignored in watch mode and runs the classic path (verified).
+
+## Measured results — batch 4 (2026-11-20, Dart SDK 3.13.3, this VM)
+
+Tool itself:
+
+- `dart test` — **81 tests, all passed** (54 pre-batch-4 + 27 new:
+  case enumeration incl. fallback triggers, anchored `--name`
+  patterns, FileCoverage validity, covering plans, cache case
+  fields and covering-set reuse rules, the probe `Object?` fix)
+- `dart analyze` — **No issues found**
+
+Classic regression (no `--coverage`): example verdicts unchanged
+(**27 killed / 3 survived / 1 CompileError**, score 90.0%); second
+run **reused 31 / executed 0**.
+
+Enumeration correctness: the statically enumerated names match
+`dart test`'s own reported case names **exactly** (same names,
+same order) for all three example test files — pricing 16, stats
+25, tax 8 (49 total, 0 fallback files).
+
+Coverage run on the example (cache cleared):
+
+- **Per-mutant differential vs classic: 0 mismatches out of 31**
+  (reproduced on a second fresh copy).
+- **15 mutants judged at case granularity** (the probe-eligible
+  ones), 0 not-reached skips — every probed mutant of the example
+  is reached by at least one case, so the skip path is exercised
+  by the unit tests and the weak batch-3 data rather than here.
+- Collection cost: **49 runs** (one per case per (lib, test) pair).
+  Judging cost: **23 case runs vs the 15 whole-file runs** the
+  same mutants would have cost classically — *saved −8*, i.e. on
+  this small example case runs outnumber the file runs they
+  replace (several mutants are covered by 2–4 cases in one small
+  file, and kill-fast cannot help the survivors). Wall: **122 s**
+  vs **57 s** classic in the same session. Per-case coverage does
+  not pay off at example scale; it pays when test files are large
+  and covering sets are small relative to them, and its collection
+  cost is paid once per change (see the cache numbers below).
+
+Spot proof (probe covering sets vs classic per-case runs, all 16
+pricing cases run individually against each mutant):
+
+- bonusPoints `+` -> `-` (Killed): the classic per-case failing
+  set is exactly {`bonusPoints adds a flat 10`} — identical to the
+  probe-derived covering set, and to the recorded
+  `killedByCases`.
+- freeShipping `>=` -> `>` (Survived): the probe covering set is
+  the two freeShipping cases; **all 16 cases pass** against the
+  mutant classically (failing set ∅), so the probe data correctly
+  bounds where a killer could exist — there is none.
+
+Many-case fixture (scratch package, one 12-case test file: 2
+shippingFee cases + 10 unrelated doubleIt cases): the
+`total >= 3000` mutant's covering set came out as exactly the 2
+shippingFee cases; kill-fast judged it with **1 case run**
+(`killedByCases: [shippingFee free at exactly 3000]`), never
+touching the other 10 cases.
+
+Cache behaviour (example, `--coverage`):
+
+- Second run: **reused 31 / executed 0, 0 collection runs**
+  (18 s wall) — verdicts and coverage are both served from cache.
+- After appending a comment to `pricing_test.dart` only: coverage
+  was recollected **only for the pricing pair** (16 runs), the
+  stats/tax verdicts stayed reused (**reused 20 / executed 11** —
+  pricing's 11 mutants re-judged because their selected-tests hash
+  changed, the pre-existing file-level verdict granularity), and
+  the verdicts were unchanged (27/3/1).
