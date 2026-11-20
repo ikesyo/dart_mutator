@@ -1,30 +1,55 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import 'mutant.dart';
 
 class CacheEntry {
-  CacheEntry(this.status, this.functionHash, this.testsHash);
+  CacheEntry(
+    this.status,
+    this.functionHash,
+    this.testsHash, {
+    this.killedBy = const [],
+    this.coveredBy = const [],
+  });
   final MutantStatus status;
   final String functionHash;
+
+  /// Hash of the test files *selected for this mutant* (see graph.dart),
+  /// not of the whole `test/` tree. Editing a test file that does not
+  /// cover the mutant therefore does not invalidate its cached result.
   final String testsHash;
+
+  /// Test files that killed the mutant (file-set granularity).
+  final List<String> killedBy;
+
+  /// Test files selected (run) for the mutant.
+  final List<String> coveredBy;
 
   Map<String, Object?> toJson() => {
         'status': status.reportName,
         'functionHash': functionHash,
         'testsHash': testsHash,
+        'killedBy': killedBy,
+        'coveredBy': coveredBy,
       };
   static CacheEntry fromJson(Map<String, dynamic> json) => CacheEntry(
         MutantStatusName.fromReportName(json['status'] as String),
         json['functionHash'] as String,
         json['testsHash'] as String,
+        killedBy: _stringList(json['killedBy']),
+        coveredBy: _stringList(json['coveredBy']),
       );
+  static List<String> _stringList(Object? value) =>
+      value is List ? value.whereType<String>().toList() : const [];
 }
 
 /// JSON cache at `<target>/.dart_mutator/cache.json`, keyed by mutant id.
 ///
 /// An entry is reusable only when both the cached function hash and the
-/// cached hash of all test files match the current ones (see runner).
+/// cached hash of the mutant's selected test files match the current
+/// ones (see runner).
 class ResultCache {
   ResultCache(this.file);
   final File file;
@@ -59,14 +84,26 @@ class ResultCache {
     return entry;
   }
 
-  void store(Mutant mutant, MutantStatus status, String testsHash) {
-    entries[mutant.id] = CacheEntry(status, mutant.functionHash, testsHash);
+  void store(
+    Mutant mutant,
+    MutantStatus status,
+    String testsHash, {
+    List<String> killedBy = const [],
+    List<String> coveredBy = const [],
+  }) {
+    entries[mutant.id] = CacheEntry(
+      status,
+      mutant.functionHash,
+      testsHash,
+      killedBy: killedBy,
+      coveredBy: coveredBy,
+    );
   }
 
   Future<void> save() async {
     await file.parent.create(recursive: true);
     final data = {
-      'version': 1,
+      'version': 2,
       'entries': {
         for (final e in entries.entries) e.key: e.value.toJson(),
       },
@@ -75,22 +112,33 @@ class ResultCache {
   }
 }
 
-/// Hash of every file under `<target>/test/`, sorted by relative path:
+/// Hash of the given target-relative files, sorted by path:
 /// sha256 over `path + '\n' + sha256(content) + '\n'` for each file.
-Future<String> hashTestFiles(String targetDir) async {
-  final testDir = Directory('$targetDir/test');
+/// Missing files contribute a `<missing>` marker.
+Future<String> hashFiles(String targetDir, Iterable<String> relPaths) async {
+  final sorted = relPaths.toSet().toList()..sort();
   final buffer = StringBuffer();
-  if (await testDir.exists()) {
-    final files = await testDir
-        .list(recursive: true)
-        .where((e) => e is File)
-        .cast<File>()
-        .toList();
-    files.sort((a, b) => a.path.compareTo(b.path));
-    for (final f in files) {
-      final rel = f.path.substring(targetDir.length).replaceAll('\\', '/');
-      buffer.write('$rel\n${sha256Hex(await f.readAsString())}\n');
-    }
+  for (final rel in sorted) {
+    final file = File(p.join(targetDir, rel));
+    final contentHash =
+        await file.exists() ? sha256Hex(await file.readAsString()) : '<missing>';
+    buffer.write('$rel\n$contentHash\n');
   }
   return sha256Hex(buffer.toString());
+}
+
+/// Hash of every file under `<target>/test/`, sorted by relative path.
+/// Kept for callers that need a whole-suite fingerprint; cache reuse no
+/// longer uses it (it uses [hashFiles] over the selected test files).
+Future<String> hashTestFiles(String targetDir) async {
+  final testDir = Directory(p.join(targetDir, 'test'));
+  final rels = <String>[];
+  if (await testDir.exists()) {
+    await for (final e in testDir.list(recursive: true)) {
+      if (e is File) {
+        rels.add(p.relative(e.path, from: targetDir).replaceAll('\\', '/'));
+      }
+    }
+  }
+  return hashFiles(targetDir, rels);
 }

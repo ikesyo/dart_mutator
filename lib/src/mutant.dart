@@ -36,6 +36,7 @@ class Mutant {
     required this.astPath,
     required this.functionHash,
     required this.functionName,
+    required this.functionSource,
   });
 
   /// Position-independent identity:
@@ -72,6 +73,10 @@ class Mutant {
   final String functionHash;
 
   final String functionName;
+
+  /// Source text of the enclosing function/method declaration.
+  /// Used by the agent reporter; never part of the mutant identity.
+  final String functionSource;
 
   String applyTo(String source) =>
       source.replaceRange(offset, offset + length, replacement);

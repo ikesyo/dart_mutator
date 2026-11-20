@@ -1,8 +1,11 @@
 /// Prototype diff-driven mutation testing for Dart.
 library;
 
+export 'src/agent.dart';
 export 'src/cache.dart';
 export 'src/differ.dart';
+export 'src/gate.dart';
 export 'src/generator.dart';
+export 'src/graph.dart';
 export 'src/mutant.dart';
 export 'src/runner.dart';

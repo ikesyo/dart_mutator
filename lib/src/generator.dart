@@ -76,6 +76,8 @@ List<Mutant> generateMutants(String filePath, String source) {
         functionHash: sha256Hex(source.substring(
             scope.functionNode.offset, scope.functionNode.end)),
         functionName: scope.functionName,
+        functionSource:
+            source.substring(scope.functionNode.offset, scope.functionNode.end),
       ));
     }
 

@@ -1,0 +1,65 @@
+import 'mutant.dart';
+import 'runner.dart';
+
+/// Fix-hint kinds per mutator, for the agent reporter. The `fix` field
+/// is a short machine-readable kind; `fixHint` is the human sentence.
+(String, String) fixHintFor(String mutatorName) => switch (mutatorName) {
+      'RelationalBoundary' => (
+          'boundary',
+          'add a boundary-value test case'
+        ),
+      'LogicalOperator' => (
+          'operands-differ',
+          'add a test case where the operands differ'
+        ),
+      'ArithmeticOperator' => (
+          'exact-value',
+          'assert the exact computed value'
+        ),
+      'EqualityOperator' => (
+          'equality-branch',
+          'add a case for the equal/not-equal branch'
+        ),
+      'BooleanLiteral' => (
+          'both-outcomes',
+          'assert both true and false outcomes'
+        ),
+      _ => ('strengthen-assertion', 'strengthen an assertion'),
+    };
+
+/// One JSON record (for JSONL output) per SURVIVED mutant in [summary].
+List<Map<String, Object?>> buildAgentRecords(RunSummary summary) {
+  final records = <Map<String, Object?>>[];
+  for (final r in summary.results) {
+    if (r.status != MutantStatus.survived) continue;
+    final (fix, fixHint) = fixHintFor(r.mutant.mutatorName);
+    records.add({
+      'type': 'survivor',
+      'id': r.mutant.id,
+      'file': r.mutant.file,
+      'line': r.mutant.line,
+      'mutator': r.mutant.mutatorName,
+      'original': r.mutant.original,
+      'replacement': r.mutant.replacement,
+      'function': r.mutant.functionName,
+      'functionSource': r.mutant.functionSource,
+      'tests': r.coveredBy,
+      'fallback': r.fallback,
+      'fix': fix,
+      'fixHint': fixHint,
+    });
+  }
+  return records;
+}
+
+/// Final JSONL record with run totals.
+Map<String, Object?> buildAgentSummaryRecord(RunSummary summary) => {
+      'type': 'summary',
+      'total': summary.total,
+      'killed': summary.killed,
+      'survived': summary.survived,
+      'compileError': summary.compileError,
+      'reused': summary.reused,
+      'executed': summary.executed,
+      'score': summary.scorePercent,
+    };
