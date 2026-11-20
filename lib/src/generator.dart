@@ -82,7 +82,7 @@ const _memberSwaps = <String, Map<String, List<String>>>{
 /// element is the user class, not the core one).
 String? receiverCategory(DartType? type) {
   if (type == null) return null;
-  // This prototype pins analyzer ^7.7.1 and uses its (deprecated but
+  // dart_mutator pins analyzer ^7.7.1 and uses its (deprecated but
   // functional) element model for receiver classification.
   // ignore: deprecated_member_use
   final element = type.element;
@@ -107,9 +107,16 @@ String? receiverCategory(DartType? type) {
 ///
 /// [filePath] is used verbatim in scope paths, so callers pass the
 /// target-package-relative path (e.g. `lib/pricing.dart`).
+///
+/// All target-code parsing in dart_mutator passes
+/// `throwIfDiagnostics: false` (here and in graph.dart, runner.dart,
+/// schemata_session.dart, coverage.dart): target code using
+/// language features newer than the pinned analyzer (e.g. dot
+/// shorthands) must degrade to a partial unit — fewer or no mutants
+/// for that file — never crash the run with a parse exception.
 List<Mutant> generateMutants(String filePath, String source) {
   if (isGeneratedFile(filePath)) return const [];
-  final result = parseString(content: source, path: filePath);
+  final result = parseString(content: source, path: filePath, throwIfDiagnostics: false);
   return generateMutantsFromUnit(
       filePath, source, result.unit, result.lineInfo);
 }
@@ -455,7 +462,7 @@ bool _inConstContext(List<AstNode> chain) {
 
 /// Whether [expression] is free of side effects for weak-mutation
 /// probing: identifiers, literals, property accesses (getters such
-/// as `.length` / `.isEmpty` — treated as pure by the prototype's
+/// as `.length` / `.isEmpty` — treated as pure by dart_mutator's
 /// documented restriction), parenthesised expressions, prefix
 /// expressions, and binary expressions combining those. Any method
 /// invocation (or index access, assignment, cascade, ...) anywhere

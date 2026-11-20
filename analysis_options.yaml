@@ -1,1 +1,9 @@
 include: package:lints/recommended.yaml
+
+analyzer:
+  exclude:
+    # Separate packages with their own pubspecs and analysis
+    # contexts (example_plugin is analyzed in its own directory in
+    # CI; example_flutter needs the Flutter analysis context).
+    - example_plugin/**
+    - example_flutter/**

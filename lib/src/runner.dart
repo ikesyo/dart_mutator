@@ -426,7 +426,7 @@ Future<RunSummary> _run(
 
   // Generate, then (in --since mode) keep only mutants in changed ranges
   // of changed lib files. Out-of-diff mutants are excluded entirely
-  // (mutator reports them as Pending; this prototype omits them).
+  // (mutator reports them as Pending; dart_mutator omits them).
   final all = <Mutant>[];
   final sources = <String, String>{};
   for (final rel in libFiles) {
@@ -438,6 +438,13 @@ Future<RunSummary> _run(
       mutants = mutants.where((m) => inDiff(diff, m.file, m.line)).toList();
     }
     all.addAll(mutants);
+  }
+  if (resolved != null && resolved.resolutionBroken) {
+    log?.call('warning: analyzer resolution failed partway (the '
+        'target likely uses language features newer than the '
+        'pinned analyzer supports, e.g. dot shorthands); affected '
+        'files fell back to syntactic generation, and the pre-run '
+        'compile check is disabled from that point');
   }
   log?.call('${all.length} mutant(s) to consider');
 
@@ -565,8 +572,8 @@ Future<RunSummary> _run(
     log?.call('schemata is VM-only: flutter target uses the classic path');
   }
   if (schemata && killMatrix) {
-    log?.call('schemata is not combined with --kill-matrix in this '
-        'prototype: using the classic path');
+    log?.call('schemata is not combined with --kill-matrix: '
+        'using the classic path');
   }
   final useWeak = weak && !flutter;
   if (weak && flutter) {
@@ -1162,7 +1169,7 @@ Future<List<Mutant>> _generateForFile(
     lineInfo = resolvedUnit.lineInfo;
     isResolved = true;
   } else {
-    final parsed = parseString(content: source, path: rel);
+    final parsed = parseString(content: source, path: rel, throwIfDiagnostics: false);
     mutants = generateMutantsFromUnit(rel, source, parsed.unit, parsed.lineInfo);
     unit = parsed.unit;
     lineInfo = parsed.lineInfo;
@@ -1510,7 +1517,7 @@ Map<String, Object?> buildReport(
 }
 
 Map<String, Object?> _location(String source, Mutant mutant) {
-  final info = parseString(content: source).lineInfo;
+  final info = parseString(content: source, throwIfDiagnostics: false).lineInfo;
   final start = info.getLocation(mutant.offset);
   final end = info.getLocation(mutant.endOffset);
   return {

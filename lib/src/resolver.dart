@@ -75,12 +75,32 @@ class ResolvedTarget {
   String absolutePath(String targetRelative) =>
       p.normalize(p.join(targetDir, targetRelative));
 
+  /// Set once any resolution call throws. package:analyzer can fail
+  /// *hard* (an unhandled exception, not an error result) on code
+  /// using language features newer than the pinned analyzer
+  /// supports: summarizing Flutter SDK sources that use dot
+  /// shorthands (Dart 3.10) throws `Missing implementation of
+  /// visitDotShorthandPropertyAccess` inside summary2. When that
+  /// happens the whole target degrades gracefully: this and all
+  /// later resolutions return null, so generation falls back to
+  /// syntactic per file and the pre-run compile check disables
+  /// itself (its mutants are judged by test runs instead).
+  bool _resolutionBroken = false;
+  bool get resolutionBroken => _resolutionBroken;
+
   /// The resolved unit for [targetRelative], or null when the file is
-  /// not part of a library in this context (part files, missing files).
+  /// not part of a library in this context (part files, missing files),
+  /// or when resolution failed (see [resolutionBroken]).
   Future<ResolvedUnitResult?> resolvedUnit(String targetRelative) async {
-    final result = await _context.currentSession
-        .getResolvedUnit(absolutePath(targetRelative));
-    return result is ResolvedUnitResult ? result : null;
+    if (_resolutionBroken) return null;
+    try {
+      final result = await _context.currentSession
+          .getResolvedUnit(absolutePath(targetRelative));
+      return result is ResolvedUnitResult ? result : null;
+    } on Object {
+      _resolutionBroken = true;
+      return null;
+    }
   }
 
   /// Severity-ERROR analysis errors of [targetRelative] as it
@@ -92,10 +112,17 @@ class ResolvedTarget {
   }
 
   /// Tells the context that [targetRelative] changed on disk and
-  /// waits until a fresh session is available.
+  /// waits until a fresh session is available. A failure here marks
+  /// resolution broken (see [resolutionBroken]); callers then treat
+  /// the file as unresolvable rather than crashing the run.
   Future<void> fileChanged(String targetRelative) async {
-    _context.changeFile(absolutePath(targetRelative));
-    await _context.applyPendingFileChanges();
+    if (_resolutionBroken) return;
+    try {
+      _context.changeFile(absolutePath(targetRelative));
+      await _context.applyPendingFileChanges();
+    } on Object {
+      _resolutionBroken = true;
+    }
   }
 
   void dispose() => _collection.dispose();

@@ -25,7 +25,7 @@ import 'target.dart';
 /// test fails.
 
 /// Per-run timeout for a driver process. Classic `dart test` runs in
-/// this prototype have no explicit timeout; driver runs get a
+/// dart_mutator have no explicit timeout; driver runs get a
 /// generous bound so a mutant that loops forever cannot hang the
 /// session. A timed-out driver run counts as Killed (documented in
 /// the README).
@@ -163,7 +163,7 @@ class SchemataFileSession {
           '$activeVariable)');
       return null;
     }
-    final unit = parseString(content: originalSource, path: libFile).unit;
+    final unit = parseString(content: originalSource, path: libFile, throwIfDiagnostics: false).unit;
     if (unit.directives.any((d) => d is PartOfDirective)) {
       // A part file has no library of its own to import or to hang
       // the injected variable on; its mutants use the classic path.
@@ -342,7 +342,7 @@ Future<CaseCoverageResult> collectCaseCoverage({
   final indices = <String, int>{
     for (final (i, m) in probed.indexed) m.id: i,
   };
-  final unit = parseString(content: originalSource, path: libFile).unit;
+  final unit = parseString(content: originalSource, path: libFile, throwIfDiagnostics: false).unit;
   final directivesEnd =
       unit.directives.isEmpty ? null : unit.directives.last.end;
   final String instrumented;
@@ -452,7 +452,7 @@ Future<WeakDryRunResult?> runWeakDryRun({
   final indices = <String, int>{
     for (final (i, m) in probed.indexed) m.id: i,
   };
-  final unit = parseString(content: originalSource, path: libFile).unit;
+  final unit = parseString(content: originalSource, path: libFile, throwIfDiagnostics: false).unit;
   final directivesEnd =
       unit.directives.isEmpty ? null : unit.directives.last.end;
   final String instrumented;

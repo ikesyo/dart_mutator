@@ -90,7 +90,7 @@ class CaseEnumeration {
 /// to fallback: a partially-known case list would silently corrupt
 /// covering sets, so enumeration is all-or-nothing per file.
 CaseEnumeration enumerateTestCases(String file, String source) {
-  final unit = parseString(content: source, path: file).unit;
+  final unit = parseString(content: source, path: file, throwIfDiagnostics: false).unit;
 
   // Every test/group invocation in the file, wherever it sits. The
   // main-walk below must account for all of them; any left over

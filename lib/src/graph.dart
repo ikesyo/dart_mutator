@@ -97,7 +97,7 @@ Future<ImportGraph> buildImportGraph(String targetDir) async {
   final edges = <String, Set<String>>{};
   for (final rel in dartFiles) {
     final source = await File(p.join(targetDir, rel)).readAsString();
-    final unit = parseString(content: source, path: rel).unit;
+    final unit = parseString(content: source, path: rel, throwIfDiagnostics: false).unit;
     final targets = <String>{};
     for (final directive in unit.directives) {
       if (directive is UriBasedDirective) {
