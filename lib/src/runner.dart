@@ -1,6 +1,9 @@
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/source/line_info.dart';
 import 'package:path/path.dart' as p;
 
 import 'cache.dart';
@@ -11,6 +14,7 @@ import 'generator.dart';
 import 'graph.dart';
 import 'matrix.dart';
 import 'mutant.dart';
+import 'plugin.dart';
 import 'resolver.dart';
 import 'schemata.dart';
 import 'schemata_session.dart';
@@ -308,6 +312,10 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 /// running only their covering cases (kill-fast, or per-case matrix
 /// runs with [killMatrix]). Under [schemata], coverage contributes
 /// only the not-reached decision; case-level judging is skipped.
+///
+/// [plugins] (batch 5) are custom-mutator plugins composed in by the
+/// caller (see plugin.dart): each one proposes extra mutants per
+/// lib file, which then flow through every phase above unchanged.
 Future<RunSummary> runMutationTesting(
   String targetDir, {
   String? since,
@@ -317,6 +325,7 @@ Future<RunSummary> runMutationTesting(
   bool schemata = false,
   bool weak = false,
   bool coverage = false,
+  List<MutatorPlugin> plugins = const [],
   void Function(String message)? log,
 }) async {
   final libFiles = await discoverLibFiles(targetDir);
@@ -348,6 +357,7 @@ Future<RunSummary> runMutationTesting(
       schemata: schemata,
       weak: weak,
       coverage: coverage,
+      plugins: plugins,
       log: log,
     );
   } finally {
@@ -367,6 +377,7 @@ Future<RunSummary> _run(
   required bool schemata,
   required bool weak,
   required bool coverage,
+  required List<MutatorPlugin> plugins,
   required void Function(String message)? log,
 }) async {
   final cache = await ResultCache.load(targetDir);
@@ -382,7 +393,8 @@ Future<RunSummary> _run(
   for (final rel in libFiles) {
     final source = await File(p.join(targetDir, rel)).readAsString();
     sources[rel] = source;
-    var mutants = await _generateForFile(resolved, rel, source);
+    var mutants = await _generateForFile(
+        resolved, rel, source, plugins, graph.packageName, log);
     if (diff != null) {
       mutants = mutants.where((m) => inDiff(diff, m.file, m.line)).toList();
     }
@@ -1083,16 +1095,75 @@ Future<RunSummary> _run(
 
 /// Generates mutants for one lib file, preferring the resolved unit
 /// (typed mutators) and falling back to syntactic generation when the
-/// file cannot be resolved.
+/// file cannot be resolved. Then each plugin in [plugins] proposes
+/// additional mutants for the file (batch 5): proposals are
+/// validated and converted by [mutantsFromProposals], and a plugin
+/// that throws is skipped for this file. Either way the plugin sees
+/// the same unit the built-ins were generated from, plus whether it
+/// was resolved.
 Future<List<Mutant>> _generateForFile(
-    ResolvedTarget? resolved, String rel, String source) async {
+  ResolvedTarget? resolved,
+  String rel,
+  String source,
+  List<MutatorPlugin> plugins,
+  String? packageName,
+  void Function(String message)? log,
+) async {
+  var mutants = <Mutant>[];
+  CompilationUnit unit;
+  LineInfo lineInfo;
+  var isResolved = false;
+  ResolvedUnitResult? resolvedUnit;
   if (resolved != null) {
-    final unit = await resolved.resolvedUnit(rel);
-    if (unit != null) {
-      return generateMutantsFromResolved(rel, source, unit);
-    }
+    resolvedUnit = await resolved.resolvedUnit(rel);
   }
-  return generateMutants(rel, source);
+  if (resolvedUnit != null) {
+    mutants = generateMutantsFromResolved(rel, source, resolvedUnit);
+    unit = resolvedUnit.unit;
+    lineInfo = resolvedUnit.lineInfo;
+    isResolved = true;
+  } else {
+    final parsed = parseString(content: source, path: rel);
+    mutants = generateMutantsFromUnit(rel, source, parsed.unit, parsed.lineInfo);
+    unit = parsed.unit;
+    lineInfo = parsed.lineInfo;
+  }
+  for (final plugin in plugins) {
+    if (plugin.name.isEmpty) {
+      log?.call('  $rel: a mutator plugin with an empty name was skipped');
+      continue;
+    }
+    final List<MutatorProposal> proposals;
+    try {
+      proposals = plugin.generate(MutatorContext(
+        file: rel,
+        source: source,
+        unit: unit,
+        resolved: isResolved,
+        packageName: packageName,
+      ));
+    } on Object catch (e) {
+      log?.call('  $rel: plugin ${plugin.name} threw and was skipped: $e');
+      continue;
+    }
+    if (proposals.isEmpty) continue;
+    final outcome = mutantsFromProposals(
+      filePath: rel,
+      source: source,
+      unit: unit,
+      lineInfo: lineInfo,
+      pluginName: plugin.name,
+      proposals: proposals,
+      existing: mutants,
+    );
+    mutants = [...mutants, ...outcome.mutants];
+    log?.call('  $rel: plugin ${plugin.name}: ${outcome.mutants.length} '
+        'mutant(s) from ${proposals.length} proposal(s)'
+        '${outcome.skipped > 0 ? ' (${outcome.outOfBounds} out of bounds, '
+            '${outcome.noEnclosingFunction} outside a function, '
+            '${outcome.duplicates} duplicate(s) skipped)' : ''}');
+  }
+  return mutants;
 }
 
 /// Runs the target's test command in [targetDir] with [testFiles]

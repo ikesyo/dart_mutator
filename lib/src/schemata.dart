@@ -23,9 +23,11 @@ const probeFileEnvVar = 'DART_MUTATOR_PROBE_FILE';
 
 /// Whether [mutant]'s site can be rewritten as a runtime conditional
 /// expression for schemata: expression-level sites outside const
-/// contexts. (All mutators in this prototype produce expression
-/// sites; the const check is the operative filter.)
-bool schemataEligible(Mutant mutant) => !mutant.inConstContext;
+/// contexts. (All built-in mutators produce expression sites; a
+/// plugin mutant does only when its proposal span is exactly one
+/// expression node — see [Mutant.expressionSite].)
+bool schemataEligible(Mutant mutant) =>
+    !mutant.inConstContext && mutant.expressionSite;
 
 /// Whether [mutant] can take part in weak-mutation probing: a
 /// probe-eligible binary-expression mutant (side-effect-free

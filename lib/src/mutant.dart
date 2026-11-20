@@ -41,6 +41,7 @@ class Mutant {
     required this.mutatedExpression,
     required this.inConstContext,
     required this.probeEligible,
+    this.expressionSite = true,
   });
 
   /// Position-independent identity:
@@ -108,6 +109,14 @@ class Mutant {
   /// invocations anywhere). Only probe-eligible mutants take part in
   /// weak mutation's infection probes.
   final bool probeEligible;
+
+  /// True when the span [nodeOffset]..[endOffset] is exactly one
+  /// expression node, so mutation schemata may rewrite that span as
+  /// a runtime conditional. Built-in mutators always produce
+  /// expression sites; plugin mutants (batch 5) only do when the
+  /// proposal's span is exactly one expression node — any other
+  /// plugin span is judged by the classic path only.
+  final bool expressionSite;
 
   /// The original expression node's source text within [source].
   String originalExpression(String source) =>

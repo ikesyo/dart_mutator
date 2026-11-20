@@ -6,6 +6,7 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/source/line_info.dart';
 
 import 'mutant.dart';
+import 'plugin.dart';
 
 /// Files that are never mutated.
 bool isGeneratedFile(String path) {
@@ -283,6 +284,144 @@ void _typedPropertyMutants(Expression? target, SimpleIdentifier property,
 List<Mutant> generateMutantsFromResolved(
         String filePath, String source, ResolvedUnitResult result) =>
     generateMutantsFromUnit(filePath, source, result.unit, result.lineInfo);
+
+/// The ancestor chain (unit first, target last) of the smallest AST
+/// node whose span covers [offset]..[end], or null when the unit
+/// itself does not cover the span.
+List<AstNode>? _chainCovering(CompilationUnit unit, int offset, int end) {
+  if (offset < unit.offset || end > unit.end) return null;
+  final chain = <AstNode>[unit];
+  AstNode current = unit;
+  while (true) {
+    AstNode? next;
+    for (final child in current.childEntities.whereType<AstNode>()) {
+      if (child.offset >= 0 && child.offset <= offset && child.end >= end) {
+        next = child;
+        break;
+      }
+    }
+    if (next == null) break;
+    chain.add(next);
+    current = next;
+  }
+  return chain;
+}
+
+/// Outcome of converting one plugin's proposals for one file: the
+/// accepted [mutants] plus per-reason skip counts. Invalid proposals
+/// are never fatal — they are counted here and logged by the caller.
+class ProposalOutcome {
+  ProposalOutcome(
+    this.mutants, {
+    this.outOfBounds = 0,
+    this.noEnclosingFunction = 0,
+    this.duplicates = 0,
+  });
+  final List<Mutant> mutants;
+  final int outOfBounds;
+  final int noEnclosingFunction;
+  final int duplicates;
+  int get skipped => outOfBounds + noEnclosingFunction + duplicates;
+}
+
+/// Turns a plugin's [proposals] for [filePath] into full mutants,
+/// using the same machinery as the built-in mutators: the enclosing
+/// function (scope path, function hash/source) comes from the AST
+/// ancestor chain of the smallest node covering the span, and the
+/// AST path is computed for that node. The stored mutator name is
+/// namespaced as `<pluginName>:<proposal.mutatorName>`, which also
+/// namespaces the mutant id; built-in ids are untouched.
+///
+/// Validation (each failure is counted in the returned
+/// [ProposalOutcome], never thrown):
+/// - span out of bounds (`offset < 0`, `end < offset`, or
+///   `end > source.length`);
+/// - span with no enclosing function/method/getter/constructor —
+///   e.g. a top-level variable initializer: the function-hash
+///   machinery needs an enclosing function, so these are rejected;
+/// - duplicate: same span and replacement as an [existing] mutant
+///   or an already-accepted proposal of this call.
+///
+/// A mutant is schemata-eligible only when the span is exactly one
+/// expression node ([Mutant.expressionSite]); plugin mutants are
+/// never probe-eligible (the core cannot prove their replacement
+/// side-effect-free), so weak mutation and per-case coverage keep
+/// treating them at file granularity.
+ProposalOutcome mutantsFromProposals({
+  required String filePath,
+  required String source,
+  required CompilationUnit unit,
+  required LineInfo lineInfo,
+  required String pluginName,
+  required List<MutatorProposal> proposals,
+  List<Mutant> existing = const [],
+}) {
+  final seen = <(int, int, String)>{
+    for (final m in existing) (m.offset, m.offset + m.length, m.replacement),
+  };
+  final mutants = <Mutant>[];
+  var outOfBounds = 0;
+  var noEnclosingFunction = 0;
+  var duplicates = 0;
+  for (final proposal in proposals) {
+    final offset = proposal.offset;
+    final end = proposal.end;
+    if (offset < 0 || end < offset || end > source.length) {
+      outOfBounds++;
+      continue;
+    }
+    final key = (offset, end, proposal.replacement);
+    if (seen.contains(key)) {
+      duplicates++;
+      continue;
+    }
+    final chain = _chainCovering(unit, offset, end);
+    final scope = chain == null ? null : _enclosingScope(chain, filePath);
+    if (chain == null || scope == null) {
+      noEnclosingFunction++;
+      continue;
+    }
+    seen.add(key);
+    final target = chain.last;
+    final expressionSite =
+        target is Expression && target.offset == offset && target.end == end;
+    final mutatorName = '$pluginName:${proposal.mutatorName}';
+    final original = source.substring(offset, end);
+    final id = '${scope.scopePath}|${_astPath(scope.functionNode, target, chain)}'
+        '|$mutatorName|$original->${proposal.replacement}';
+    final loc = lineInfo.getLocation(offset);
+    mutants.add(Mutant(
+      id: id,
+      file: filePath,
+      line: loc.lineNumber,
+      column: loc.columnNumber,
+      mutatorName: mutatorName,
+      original: original,
+      replacement: proposal.replacement,
+      offset: offset,
+      length: end - offset,
+      endOffset: end,
+      scopePath: scope.scopePath,
+      astPath: _astPath(scope.functionNode, target, chain),
+      functionHash: sha256Hex(source.substring(
+          scope.functionNode.offset, scope.functionNode.end)),
+      functionName: scope.functionName,
+      functionSource:
+          source.substring(scope.functionNode.offset, scope.functionNode.end),
+      nodeOffset: expressionSite ? target.offset : offset,
+      mutatedExpression: proposal.replacement,
+      inConstContext: _inConstContext(chain),
+      probeEligible: false,
+      expressionSite: expressionSite,
+    ));
+  }
+  return ProposalOutcome(
+    mutants,
+    outOfBounds: outOfBounds,
+    noEnclosingFunction: noEnclosingFunction,
+    duplicates: duplicates,
+  );
+}
 
 /// Whether any node in [chain] (the mutated node's ancestors,
 /// inclusive) puts the node in a const context: an annotation, a
