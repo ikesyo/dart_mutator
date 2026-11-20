@@ -14,7 +14,7 @@ file: [mutators.md](mutators.md), [execution.md](execution.md),
 Timings are from a shared, throttled VM where one `dart test`
 invocation costs a few seconds; treat them as relative, not absolute.
 
-## Flutter (naive)
+## Flutter
 
 When the target's `pubspec.yaml` depends on `flutter:` from the SDK,
 the test command becomes `flutter test <selected files>` instead of
@@ -23,25 +23,39 @@ is unchanged. For Flutter targets the resolved-unit path needs the
 Flutter SDK's Dart — when it cannot resolve, the syntactic fallback
 applies.
 
-**Verification status:** there is no Flutter SDK in the development
-VM, so this is verified by unit tests (detection + command
-construction) and an end-to-end run against a fake `flutter`
-executable on PATH that logs its arguments and delegates to
-`dart test` on a dependency-stripped copy (real `dart test` refuses
-an unresolvable Flutter SDK dependency outright). That run invoked
-`flutter test` 31 times — 1 baseline with all 3 selected files, then
-one invocation per executed mutant with exactly its selected test
-file — and produced the same verdicts as the Dart run. **Real
-Flutter SDK verification is still pending.**
+**Verification status (batch 6): verified against a real Flutter
+SDK** — Flutter 3.50.1 stable / Dart 3.14.0 — on the bundled
+`example_flutter/` target (pure logic class `Cart` + a widget,
+plain and widget tests). A full run judges 5 mutants:
+**4 killed / 1 survived / 0 CompileError, score 80.0%**; the
+survivor is the deliberate `subtotal >= 5000` -> `>` boundary gap,
+and manual checks agree with the tool both ways (hand-applying
+`>=` -> `>` leaves all tests green; hand-applying the fold
+`+` -> `-` fails 2 tests, matching the tool's Killed verdict).
 
-Measured (batch 2, fake executable):
+What the real-SDK trial found:
 
-Flutter (fake executable, see the Flutter section): 31 logged
-invocations — `flutter test test/pricing_test.dart
-test/stats_test.dart test/tax_test.dart` once for the baseline, then
-`flutter test <one selected file>` per executed mutant (15 stats +
-11 pricing + 4 tax; the pre-checked CompileError mutant cost no
-invocation) — with the same verdicts as the Dart run (27/3/1).
+- analyzer 7.7.1 cannot resolve current Flutter SDK sources (its
+  summary2 throws on Dart 3.10 dot shorthands in the SDK). Before
+  batch 6 this crashed the whole run during generation; now
+  resolution failure degrades the target to syntactic generation
+  with a one-time warning — typed mutators and the pre-run
+  compile check are disabled for such targets.
+- `--schemata`, `--weak` and `--coverage` are VM-only: on a
+  Flutter target each logs that fact and the run proceeds on the
+  classic path, producing identical verdicts (4/1/0 in all three
+  runs).
+
+Historical record (batch 2, fake executable, before a real SDK was
+available): unit tests (detection + command construction) and an
+end-to-end run against a fake `flutter` executable on PATH that
+logged its arguments and delegated to `dart test` on a
+dependency-stripped copy. That run invoked `flutter test` 31
+times — 1 baseline with all 3 selected files, then one invocation
+per executed mutant with exactly its selected test file (15 stats
++ 11 pricing + 4 tax; the pre-checked CompileError mutant cost no
+invocation) — and produced the same verdicts as the Dart run
+(27/3/1).
 
 ## Batch verification records
 
@@ -157,6 +171,65 @@ unchanged (**27 killed / 3 survived / 1 CompileError**, score
 broken-expectation copy still aborts at the baseline with
 **exit code 4**.
 
+### Batch 6 (2026-11-21, release hardening)
+
+Tool itself:
+
+- `dart test` — **104 tests, all passed** (95 pre-batch-6 + 9 new:
+  session guard claim/recovery, residue restore, concurrent-run
+  refusal, analyzer-degradation on unresolvable code)
+- `dart analyze` — **No issues found**
+
+Kill-residue protection (scripted e2e on a scratch copy of
+`example/`): a run was started, the lib file observed in its
+mutated state, and the launcher killed with `kill -9`. The file
+stayed mutated with `.dart_mutator/active-session.json` present;
+the next run restored `lib/pricing.dart` from the backup with a
+warning before doing anything else, and the final md5 matched the
+original byte-for-byte. A second run started while the first was
+live was refused with **exit code 3**.
+
+Real-codebase trials:
+
+- **pub_semver** (full run, cold cache): **313 mutants —
+  225 killed / 38 survived / 50 CompileError, score 85.6%**.
+  271 mutants were executed by tests; the pre-check classified
+  42 as CompileError without a test run (avg 55.8 ms/mutant vs an
+  avg test-run cost of 10,150 ms on that suite, so ≈46 min of the
+  run was test execution). No crashes; the target tree was clean
+  afterwards (only `.dart_mutator/` and `reports/` added).
+- **build_runner_accelerator** (scoped `--since` run): generation
+  and import-graph selection worked on the real codebase
+  (16 mutants across 3 lib files, 11 selected test files), but
+  the baseline correctly aborted the run — that package's own
+  test suite does not pass in this VM (environment-dependent
+  tests), so no verdicts were produced. Recorded as a scoped
+  trial: the refusal path, not judging, is what it verifies.
+
+Flutter (real SDK): see the Flutter section above — Flutter
+3.50.1 / Dart 3.14.0, `example_flutter/` 4 killed / 1 survived,
+fast paths degrade to classic with identical verdicts, manual
+mutant checks agree, and the analyzer-resolution degradation
+found by the trial is fixed (syntactic fallback instead of a
+crash).
+
+SDK floor: on **Dart 3.5.4** the package resolves (`dart pub
+get`), analyzes clean and passes its full test suite
+(103 tests at the time of that run), matching the declared
+`sdk: ^3.5.0`. (The dev-only
+`lints` constraint was loosened to `^5.0.0`: the 5.1.x line
+requires Dart 3.6 and blocked resolution on 3.5.4.)
+
+Release hygiene: MIT LICENSE added, CHANGELOG.md through
+0.4.0, pubspec at 0.4.0 with repository / issue tracker
+(`publish_to: none` kept), CI workflow under
+`.github/workflows/` (every step's commands re-run locally and
+passing). The "prototype" framing was removed from the README,
+the pubspec description and the docs. A publish dry-run (on a
+copy with `publish_to` removed) validates with a single
+potential issue — the plural `docs/` directory — fixed by
+renaming it to `doc/`; the re-run validates clean.
+
 ## Layout
 
 ```
@@ -175,6 +248,7 @@ lib/src/gate.dart         score / threshold / baseline decision logic
 lib/src/agent.dart        agent reporter records (JSONL)
 lib/src/differ.dart       unified-diff (-U0) parsing + `git diff` runner
 lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness, case coverage data)
+lib/src/session_guard.dart  batch 6: run-session claim, per-file backups, residue recovery, liveness
 lib/src/runner.dart       discovery, baseline, pre-check, execution (in-place + restore), report builder
 lib/src/schemata.dart     schemata/probe instrumentation (pure text transforms), eligibility, probe parsing, driver source
 lib/src/schemata_session.dart  driver compile/run machinery, safety checks, weak dry runs, per-case coverage collection
@@ -185,8 +259,10 @@ test/batch2_test.dart     unit tests: flutter detection/command, ranking, matrix
 test/batch3_test.dart     unit tests: schemata/probe instrumentation shape, eligibility, probe eligibility, weak verdict logic, driver generation
 test/batch4_test.dart     unit tests: case enumeration, --name patterns, coverage data model + plans, case cache fields, probe type-widening fix
 test/batch5_test.dart     unit tests: proposal -> Mutant conversion + validation, reporter-plugin runner
+test/batch6_test.dart     unit tests: session guard (claim, residue restore, concurrent refusal), analyzer degradation
 example/                  demo target package (see below)
 example_plugin/           batch 5 demos: integer-literal mutator plugin + composed entrypoint, survivors reporter plugin (own package, own tests)
+example_flutter/          batch 6 demo: Flutter target (logic class + widget, plain + widget tests) for real-SDK verification
 ```
 
 ## Demo: `example/`

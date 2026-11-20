@@ -9,7 +9,7 @@ and how verdicts are classified.
 
 ## Design mapping to mizchi/mutator
 
-| mutator concept | this prototype |
+| mutator concept | dart_mutator |
 |---|---|
 | Diff-driven: `--since <ref>` runs only mutants touched by `git diff` | `--since <ref>` runs `git diff -U0 <ref> -- '*.dart'`, parses the new-side line ranges, and only runs/reports mutants on changed lines of changed `lib/` files |
 | Position-independent mutant identity (`file + scope path + AST path + mutator + replacement`) | Mutant `id = scopePath \| astPath \| mutator \| original->replacement`. `scopePath` is `file::[Class::]function`; `astPath` is the sequence of AST node types + child indices from the enclosing function node down to the mutated node. No line, column, or offset is in the id |
@@ -29,7 +29,7 @@ and how verdicts are classified.
 ### Deliberate differences from mutator
 
 - In `--since` mode, out-of-diff mutants are **omitted entirely** from
-  the report and score. mutator keeps them as `Pending`; this prototype
+  the report and score. mutator keeps them as `Pending`; dart_mutator
   does not.
 - `killedBy` is file-*set* granularity: when several selected test
   files run in one invocation for a mutant, all of them are recorded
@@ -96,7 +96,21 @@ Exit codes (backward compatible with 0.1.0 where they existed):
 | 0 | no mutant survived (and the gate, if set, passed) |
 | 1 | at least one mutant survived. Also the code when the threshold gate fails — a failed gate implies survivors exist, and the summary/stderr say explicitly that the gate failed |
 | 2 | usage error (unknown option, bad `--threshold-break`, missing target) |
+| 3 | another run owns the target (a live session marker exists), or a previous run's residue could not be recovered |
 | 4 | baseline failure: the unmutated tests do not pass |
+
+## Kill-residue protection
+
+In-place rewriting is crash-safe. At startup a run claims the
+target by writing `.dart_mutator/active-session.json` (pid +
+liveness) and refuses to start if a live run already owns it
+(exit 3). Before a lib file is rewritten, its original bytes are
+backed up under `.dart_mutator/`; SIGINT/SIGTERM handlers restore
+any in-place rewrite synchronously, and every rewrite is undone
+in a `finally`. If the process is killed outright (SIGKILL,
+power loss), the marker and backups survive: the next run detects
+the dead session, restores every backed-up file with a warning
+before reading anything, and only then proceeds.
 
 ## Watch mode
 

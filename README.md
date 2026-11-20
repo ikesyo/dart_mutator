@@ -1,6 +1,6 @@
-# dart_mutator (prototype)
+# dart_mutator
 
-A mutation testing prototype for Dart, modelled on the feature
+A mutation testing tool for Dart, modelled on the feature
 set of [mizchi/mutator](https://github.com/mizchi/mutator)
 (diff-driven runs, mutation schemata, per-test coverage,
 result reuse) but built on package:analyzer ASTs and plain
@@ -9,7 +9,7 @@ test runs: for each generated mutant it rewrites the source in
 place, runs the selected tests, records killed/survived, and
 restores the file byte-for-byte.
 
-Local prototype only; not published anywhere.
+Distributed from this repository; not published to pub.dev.
 
 ## Features
 
@@ -105,9 +105,14 @@ relative, not absolute):
 
 ## Known limitations
 
-- **Flutter support is naive and NOT verified against a real
-  Flutter SDK** — detection is pubspec-based and only a fake
-  `flutter` executable has been exercised.
+- **Flutter support is the classic path only, verified against
+  a real Flutter SDK** (Flutter 3.50.1 / Dart 3.14.0, see
+  doc/verification.md): detection is pubspec-based and runs use
+  `flutter test`. On Flutter targets the pinned analyzer cannot
+  resolve current Flutter SDK sources, so generation falls back
+  to syntactic — typed mutators and the pre-run compile check
+  are disabled there — and `--schemata` / `--weak` /
+  `--coverage` are VM-only and degrade to the classic path.
 - The stock CLI binary cannot load mutator plugins; custom
   mutators require composing your own entrypoint (inherent to
   Dart/AOT). Reporter plugins work from the stock CLI.
@@ -124,24 +129,24 @@ relative, not absolute):
 
 ## Documentation
 
-- [docs/mutators.md](docs/mutators.md) — built-in mutators,
+- [doc/mutators.md](doc/mutators.md) — built-in mutators,
   resolved vs syntactic generation, the pre-run compile check.
-- [docs/execution.md](docs/execution.md) — design mapping,
+- [doc/execution.md](doc/execution.md) — design mapping,
   mutant identity and cache rules, `--since`, test-file
   selection, baseline, thresholds/exit codes, watch,
   classification, full usage.
-- [docs/schemata-and-weak.md](docs/schemata-and-weak.md) —
+- [doc/schemata-and-weak.md](doc/schemata-and-weak.md) —
   schemata design and trust rule, weak-mutation probes and
   restrictions, measured results.
-- [docs/coverage.md](docs/coverage.md) — per-test-case coverage:
+- [doc/coverage.md](doc/coverage.md) — per-test-case coverage:
   enumeration, collection, kill-fast judging, case kill matrix,
   cache rules, measured results.
-- [docs/reporting.md](docs/reporting.md) — JSON report fields,
+- [doc/reporting.md](doc/reporting.md) — JSON report fields,
   agent reporter, `select-tests`, kill matrix, reporter plugin
   protocol summary.
-- [docs/plugins.md](docs/plugins.md) — mutator plugin API and
+- [doc/plugins.md](doc/plugins.md) — mutator plugin API and
   composition entrypoint, reporter plugin contract, measured
   results; walkthrough in
   [example_plugin/README.md](example_plugin/README.md).
-- [docs/verification.md](docs/verification.md) — per-batch
+- [doc/verification.md](doc/verification.md) — per-batch
   verification records, Flutter status, demo package, layout.
