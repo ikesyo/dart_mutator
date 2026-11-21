@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.6.0 (2026-11-21)
+
+Aggregated test execution ("test optimization") for the classic
+path, after Very Good CLI's `very_good test`.
+
+- Added: classic invocations — mutant runs, the baseline, and
+  schemata survivor re-verification — aggregate the selected
+  test files into one generated suite,
+  `test/dart_mutator_aggregated_test.dart`, so the test runner
+  compiles them once per run instead of once per file. Each
+  file's `main` runs inside a `group` named after the file,
+  keeping its top-level `setUpAll`/`tearDownAll` scoped to its
+  own tests. On by default; `--no-test-optimization` disables
+  it. The entrypoint is regenerated when the selected set
+  changes, deleted when the run ends, and tracked by the
+  session guard as an ephemeral file, so a killed run's copy
+  is removed (with a warning) by the next run; a user file at
+  the reserved path disables optimization instead of ever
+  being overwritten.
+- Opt-outs: files whose semantics aggregation would change
+  run as separate suites in the same invocation — files using
+  `@TestOn` / `@Timeout` / `@OnPlatform` / `@Skip`, `part of`
+  files, and files whose `main` is missing or not callable
+  with zero arguments. When fewer than two files aggregate,
+  the invocation is exactly the old file list.
+- Not aggregated: `--kill-matrix` runs (disabled for the whole
+  run; per-file killedBy attribution), `--coverage`
+  collection/judging, and the weak dry run.
+- Verified by differentials (optimization on vs off): the
+  bundled `example/` (27/3/1), `example_flutter/` (7/3/0) and
+  a purpose-built fixture with per-file `setUpAll` over shared
+  state, duplicate test names, a relative-import helper and a
+  `@TestOn` opt-out — verdicts, file-granularity killedBy and
+  reports identical modulo durations in all three. Measured
+  per-mutant savings scale with the selected files per mutant:
+  1,557 → 1,344 ms (four-file selections), 4,887 → 4,330 ms
+  (example_flutter); ~zero for single-file selections.
+
 ## 0.5.0 (2026-11-21)
 
 Parallel fast paths.

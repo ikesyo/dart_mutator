@@ -48,7 +48,9 @@ read from the target's `pubspec.yaml`) resolve to target files;
 For a mutated lib file `F`, the selected tests are the `*_test.dart`
 files under `test/` that transitively import `F` — directly, through
 other lib files or barrel files, or through helpers under `test/`.
-Mutants then run as `dart test <selected files...>`.
+Mutants then run as `dart test <selected files...>` — with the
+files aggregated into one generated suite by default (see
+[Test optimization](#test-optimization-aggregated-execution)).
 
 If **no** test file imports `F`, the mutant falls back to running the
 whole suite, and the run log / agent record marks it as `fallback`.
@@ -167,6 +169,84 @@ tests and on the bundled example — see the measured-results
 sections of [schemata-and-weak.md](schemata-and-weak.md) and
 [coverage.md](coverage.md)). `--jobs` is ignored in watch mode.
 
+## Test optimization (aggregated execution)
+
+Batch 9 adopts the aggregated test execution technique
+popularised by Very Good CLI's `very_good test` ("test
+optimization") for the classic path. A classic invocation
+otherwise pays per-file compilation in a fresh process for
+every mutant (~1.2 s per mutant on the bundled example,
+essentially all of it startup + compile). Instead, the selected
+test files are aggregated into ONE generated suite so the test
+runner compiles the set once per run:
+
+- The entrypoint is `test/dart_mutator_aggregated_test.dart`
+  (under `test/`, ending in `_test.dart` — the conservative
+  placement both `dart test` and `flutter test` accept as an
+  explicit suite path). It imports each selected file with a
+  prefix and calls its `main` inside a `group` named after the
+  file (its path relative to `test/`). The group-per-file
+  wrapping is deliberate, as in Very Good CLI: it keeps each
+  file's top-level `setUpAll` / `tearDownAll` scoped to that
+  file's own tests. Without it, every file's `setUpAll` would
+  register on the root group and run before all tests, leaking
+  shared state across files (verified: the batch-9 fixture's
+  ungrouped variant fails its baseline).
+- The entrypoint content is a pure function of the selected
+  set; it is regenerated only when the set changes. It is
+  created on first use and deleted when the run ends, and it
+  is registered with the session guard as an ephemeral file:
+  a run killed mid-flight leaves it listed in the session
+  marker, and the next run removes it with a warning, like any
+  other residue. If a *user* file occupies the reserved path,
+  optimization is disabled for the run and the file is never
+  touched.
+- Aggregation applies to classic mutant runs, the baseline run
+  and schemata survivor re-verification (which uses the classic
+  runner). A whole-suite (fallback) selection aggregates every
+  test file — the same suite, named explicitly. Mutants weak
+  mutation leaves behind are judged classically and aggregate
+  the same way; the weak dry run itself uses driver processes
+  and is untouched.
+
+Files whose semantics aggregation would change are **opted
+out** and passed to the same invocation as separate suite
+paths, exactly as before:
+
+- any `@TestOn`, `@Timeout`, `@OnPlatform` or `@Skip`
+  annotation anywhere in the file (these are library-level
+  configuration the runner would read from the entrypoint
+  instead of the file; the scan is conservative — an annotation
+  on an individual test also opts the file out);
+- `part of` files (they cannot be imported standalone);
+- files with no top-level `main`, a non-function `main`, or a
+  `main` that cannot be called with zero arguments;
+- files that cannot be read.
+
+When every selected file opts out — or fewer than two files
+aggregate — the invocation is exactly the pre-batch-9 file
+list. Aggregation is **not** applied to `--kill-matrix` runs
+(disabled for the whole run: per-file killedBy attribution
+needs per-file invocations) or to `--coverage` collection and
+judging (per-case `--name` runs). `--no-test-optimization`
+disables it entirely; it is on by default, like Very Good
+CLI's. Watch mode uses it too (the entrypoint is excluded from
+watch's change detection, so its create/delete cycle never
+looks like an edit).
+
+Measured effect (batch 9, this VM, cold cache — full records
+in [verification.md](verification.md)): the saving is the
+per-suite compile/startup overhead beyond the first suite, so
+it grows with the number of selected files per mutant and
+with per-suite cost, and is ~zero for single-file selections.
+Per-mutant mean duration: 1,557 → 1,344 ms on a fixture whose
+selections span four test files; 4,887 → 4,330 ms on
+`example_flutter/` (two-file selections); unchanged on
+`example/` (one test file per lib file — only its three-file
+baseline aggregates, worth ~4% of wall time). Verdicts,
+file-granularity killedBy and reports are identical with
+optimization on and off in every differential.
+
 ## Usage
 
 ```sh
@@ -183,6 +263,7 @@ dart run bin/dart_mutator.dart <target-package-dir> --weak
 dart run bin/dart_mutator.dart <target-package-dir> --coverage
 dart run bin/dart_mutator.dart <target-package-dir> --coverage --jobs 4
 dart run bin/dart_mutator.dart <target-package-dir> --coverage --kill-matrix
+dart run bin/dart_mutator.dart <target-package-dir> --no-test-optimization
 dart run bin/dart_mutator.dart <target-package-dir> --watch
 dart run bin/dart_mutator.dart <target-package-dir> --reporter-plugin 'dart /path/to/example_plugin/tool/survivors_reporter.dart'
 dart run example_plugin/tool/run_with_plugin.dart <target-package-dir>

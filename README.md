@@ -86,6 +86,7 @@ cd example && dart pub get && dart run ../bin/dart_mutator.dart .
 | `--coverage` | per-test-case covering sets and judging |
 | `--collect-only` | with `--coverage`: collect covering sets, judge nothing |
 | `--jobs <n>` | parallel schemata evaluation / coverage collection (default 1; classic runs stay serial) |
+| `--no-test-optimization` | disable aggregated test execution (classic runs aggregate the selected test files into one generated suite by default) |
 | `--kill-matrix` | run every covering unit per mutant; print the kill matrix |
 | `--watch` | rerun when sources or tests change |
 | `select-tests` | subcommand: rank test files by kills/coverage (stored runs or `--since`) |

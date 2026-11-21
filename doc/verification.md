@@ -377,6 +377,105 @@ Tool itself:
   10 new: 6 pool, 2 CLI validation, 2 E2E differentials)
 - `dart analyze` — **No issues found**
 
+### Batch 9 (2026-11-21, Dart SDK 3.13.3, Flutter 3.50.1, this VM)
+
+Aggregated test execution ("test optimization", after Very
+Good CLI's `very_good test`) for the classic path: baseline,
+classic mutant runs and schemata survivor re-verification
+aggregate the selected test files into one generated suite,
+`test/dart_mutator_aggregated_test.dart`, each file's `main`
+called inside a `group` named after the file. Opt-outs
+(`@TestOn` / `@Timeout` / `@OnPlatform` / `@Skip` anywhere in
+the file, `part of` files, missing or non-zero-argument
+`main`) run as separate suites in the same invocation.
+`--kill-matrix` disables aggregation for the whole run;
+`--coverage` and the weak dry run are untouched.
+`--no-test-optimization` restores the old file lists.
+
+Placement findings (scratch probes, before implementation):
+
+- `dart test <entrypoint>`: works with the entrypoint under
+  `test/` ending in `_test.dart`; explicit paths outside
+  `test/` and without the suffix also worked, but the
+  conservative placement was chosen anyway.
+- `flutter test <entrypoint> <extra suite>`: the same
+  placement works, including a widget-test suite passed
+  alongside (6/6 passed in the probe).
+- Group scoping is load-bearing: the probe fixture (two
+  suites whose top-level `setUpAll` writes different values
+  to a shared global) passes grouped and fails ungrouped
+  (`a sees its setting` [E]) — the later file's `setUpAll`
+  otherwise wins for both.
+
+Differentials (optimization on vs off, fresh copies, cold
+cache; verdicts, file-granularity killedBy, scores and the
+JSON report modulo per-mutant durations):
+
+- Purpose-built fixture (batch9_test.dart, in the test
+  suite): alpha/beta suites with per-file `setUpAll` over
+  shared state, duplicate test names across files, a
+  relative-import helper, and a `@TestOn` opt-out suite —
+  **identical** results in both modes (3 killed / 1 survived
+  / 1 CompileError), no entrypoint left behind, lib file
+  byte-identical; a deliberately broken baseline aborts with
+  exit 4 in both modes.
+- `example/`: **27 killed / 3 survived / 1 CompileError** in
+  both modes, reports identical modulo durations.
+- `example_flutter/`: **7 killed / 3 survived / 0
+  CompileError** in both modes, reports identical modulo
+  durations, no entrypoint left behind.
+
+Measured (cold cache; per-mutant figures are the mean of the
+report's per-mutant durations over executed mutants):
+
+| run | optimization off | optimization on |
+|---|---|---|
+| `example/` wall | 67.0 s | 64.2 s |
+| `example/` per-mutant | 1,192 ms | 1,235 ms |
+| fixture (4-file selections) wall | 32.8 s | 32.4 s |
+| fixture (4-file selections) per-mutant | 1,557 ms | 1,344 ms |
+| `example_flutter/` wall | 99.4 s | 94.5 s |
+| `example_flutter/` per-mutant | 4,887 ms | 4,330 ms |
+
+Read honestly: the saving is the per-suite compile/startup
+overhead beyond the first suite — the runners already execute
+one multi-file invocation in a single process, so what
+aggregation removes is the repeated per-suite frontend work,
+not a whole process per file. It therefore grows with the
+selected files per mutant and with per-suite cost (Flutter >
+Dart), and is ~zero on `example/`, where every lib file has
+exactly one test file (only its three-file baseline
+aggregates — the wall-time delta above). The fixture's wall
+time barely moves because a 4-executed-mutant run is
+dominated by fixed costs (tool startup, resolution, baseline).
+
+Kill-residue and watch:
+
+- A fabricated dead session (marker pid 999999 listing the
+  entrypoint under `ephemeral`) is recovered by the next
+  invocation: the entrypoint is removed with a warning before
+  anything reads the target. A user file at the reserved path
+  disables optimization for the run and is never touched
+  (unit-tested).
+- Scripted watch session on the fixture (initial run, one
+  verdict-neutral edit, SIGINT): the edit produced exactly
+  one effective rerun (4 reused / 1 executed), the watcher
+  stopped cleanly, no entrypoint remained, and the lib file
+  kept the edited content. One extra all-reused rerun was
+  also observed — and reproduced identically with
+  `--no-test-optimization`, i.e. a pre-existing
+  timing-dependent watch race (two directory listeners, one
+  debounce each), not a batch-9 regression.
+
+Tool itself:
+
+- `dart test` — **141 tests, all passed** (119 pre-batch-9 +
+  22 new: entrypoint generation, opt-out detection,
+  aggregator behaviour, CLI flag, E2E differential, baseline
+  failure in both modes)
+- `example_plugin` — `dart test` **4 tests, all passed**
+- `dart analyze` — **No issues found**
+
 ## Layout
 
 ```
@@ -395,7 +494,8 @@ lib/src/gate.dart         score / threshold / baseline decision logic
 lib/src/agent.dart        agent reporter records (JSONL)
 lib/src/differ.dart       unified-diff (-U0) parsing + `git diff` runner
 lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness, case coverage data)
-lib/src/session_guard.dart  batch 6: run-session claim, per-file backups, residue recovery, liveness
+lib/src/session_guard.dart  batch 6: run-session claim, per-file backups, residue recovery, liveness (+ batch 9: ephemeral generated-file tracking)
+lib/src/aggregation.dart  batch 9: aggregated test execution — opt-out detection, entrypoint generation, per-run TestAggregator
 lib/src/runner.dart       discovery, baseline, pre-check, execution (in-place + restore), report builder
 lib/src/schemata.dart     schemata/probe instrumentation (pure text transforms), eligibility, probe parsing, driver source
 lib/src/schemata_session.dart  driver compile/run machinery, safety checks, weak dry runs, per-case coverage collection
@@ -407,6 +507,7 @@ test/batch3_test.dart     unit tests: schemata/probe instrumentation shape, elig
 test/batch4_test.dart     unit tests: case enumeration, --name patterns, coverage data model + plans, case cache fields, probe type-widening fix
 test/batch5_test.dart     unit tests: proposal -> Mutant conversion + validation, reporter-plugin runner
 test/batch6_test.dart     unit tests: session guard (claim, residue restore, concurrent refusal), analyzer degradation
+test/batch9_test.dart     unit tests: entrypoint generation, opt-out detection, aggregator caching/prepare, optimization on/off differential + baseline failure
 example/                  demo target package (see below)
 example_plugin/           batch 5 demos: integer-literal mutator plugin + composed entrypoint, survivors reporter plugin (own package, own tests)
 example_flutter/          batch 6 demo: Flutter target (logic class + widget, plain + widget tests) for real-SDK verification

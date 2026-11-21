@@ -55,6 +55,21 @@ package:analyzer, and [mutate4dart](#comparison) showed
 coverage-guided test selection and diff-driven runs. Both are
 prior art for the corresponding parts of this tool.
 
+### Very Good CLI — aggregated test execution
+
+The classic path's aggregated test execution (batch 9) is the
+"test optimization" technique of
+[Very Good CLI](https://github.com/VeryGoodOpenSource/very_good_cli)
+(Very Good Ventures): `very_good test` generates a single
+entrypoint that imports the package's test files and calls
+their `main`s inside per-file groups, so the test runner
+compiles the suite once instead of once per file.
+dart_mutator adopts the same mechanism for its per-mutant
+classic invocations (baseline, mutant runs, schemata survivor
+re-verification), including the group-per-file scoping of
+`setUpAll` / `tearDownAll` and the default-on /
+`--no-test-optimization` opt-out shape.
+
 ## Comparison
 
 |  | mutation_test | dart_mutant | mutate4dart | test_gates | dart_mutator |
@@ -98,7 +113,9 @@ Where the others are stronger, plainly:
   dart_mutator has no config file, and its classic execution
   path runs mutants serially (`--jobs` parallelises only the
   schemata evaluation and coverage collection phases, whose work
-  never rewrites sources).
+  never rewrites sources; batch 9's aggregated test execution
+  makes each serial classic run cheaper, but does not
+  parallelise it).
   Its mutators are operator-level and, without resolved types,
   some generated mutants are invalid.
 - **mutation_test** is the oldest and simplest of the set;
