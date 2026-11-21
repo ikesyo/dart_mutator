@@ -32,6 +32,11 @@ import 'package:path/path.dart' as p;
 /// - [SessionGuard.emergencyRestoreSync] is the signal-handler
 ///   path (SIGINT/SIGTERM in cli.dart): it writes the originals
 ///   back synchronously and removes the marker + backups.
+/// - Generated files a run creates (batch 9's aggregated test
+///   entrypoint) are registered with [trackEphemeral]: they are
+///   listed in the marker, deleted on [end] / signal restore,
+///   and removed with a warning by the next run's recovery when
+///   the creating run was killed first.
 ///
 /// The marker is replaced atomically (temp file + rename), and is
 /// written *before* the first mutation of a file, so a kill at any
@@ -50,6 +55,15 @@ class SessionGuard {
 
   /// Target-relative path -> original content (first seen).
   final _originals = <String, String>{};
+
+  /// Target-relative paths of generated files the run creates and
+  /// must not leave behind (batch 9: the aggregated test
+  /// entrypoint). Unlike protected files they have no original
+  /// content to restore — cleanup means deletion. They are listed
+  /// in the session marker so a killed run's copies are removed
+  /// (with a warning) by the next run's [recoverResidue], exactly
+  /// like mutated files are restored.
+  final _ephemeral = <String>{};
 
   static SessionGuard? _current;
 
@@ -111,6 +125,7 @@ class SessionGuard {
         for (final rel in _originals.keys)
           {'file': rel, 'backup': p.relative(_backupFile(rel).path, from: targetDir)},
       ],
+      'ephemeral': [..._ephemeral]..sort(),
     });
     final tmp = File('${markerFile.path}.tmp.$pid');
     tmp.writeAsStringSync(content);
@@ -156,6 +171,24 @@ class SessionGuard {
     }
     final ownerPid = (marker['pid'] as num?)?.toInt() ?? -1;
     if (ownerPid != pid && await pidAlive(ownerPid)) return;
+    final ephemeral = marker['ephemeral'];
+    if (ephemeral is List) {
+      for (final rel in ephemeral) {
+        if (rel is! String) continue;
+        final file = File(p.join(guard.targetDir, rel));
+        try {
+          if (file.existsSync()) {
+            file.deleteSync();
+            warn('dart_mutator: removed $rel, a generated file '
+                'left behind by an interrupted run (pid $ownerPid).');
+          }
+        } on Object catch (e) {
+          warn('dart_mutator: failed to remove $rel, a generated '
+              'file left behind by an interrupted run (pid '
+              '$ownerPid): $e');
+        }
+      }
+    }
     final files = marker['files'];
     if (files is List) {
       for (final entry in files) {
@@ -246,9 +279,20 @@ class SessionGuard {
     }
   }
 
-  /// Synchronously restores every currently protected file and
-  /// removes marker + backups. Used by signal handlers, where no
-  /// async work is possible, and by [end] as a safety net.
+  /// Registers [rel] (target-relative) as a generated file this
+  /// run created and must not leave behind: it is added to the
+  /// session marker, deleted by [restoreAllSync] (hence by [end]
+  /// and by the signal handlers), and — if the process is killed
+  /// first — removed with a warning by the next run's
+  /// [recoverResidue]. Idempotent.
+  void trackEphemeral(String rel) {
+    if (_ephemeral.add(rel)) _writeMarker();
+  }
+
+  /// Synchronously restores every currently protected file,
+  /// deletes every tracked generated file, and removes marker +
+  /// backups. Used by signal handlers, where no async work is
+  /// possible, and by [end] as a safety net.
   void restoreAllSync() {
     for (final entry in _originals.entries) {
       try {
@@ -261,8 +305,19 @@ class SessionGuard {
         // marker, so this really is best effort only.
       }
     }
+    for (final rel in _ephemeral) {
+      try {
+        final file = File(p.join(targetDir, rel));
+        if (file.existsSync()) file.deleteSync();
+      } on Object {
+        // Best effort, same reasoning as above; the next run's
+        // recovery (or the aggregator's own leftover check) is
+        // the second line of defence.
+      }
+    }
     _depth.clear();
     _originals.clear();
+    _ephemeral.clear();
     _deleteMarkerAndBackups();
   }
 
