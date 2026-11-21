@@ -127,6 +127,19 @@ relative, not absolute):
   slower than classic at small scale; it pays off via caching
   and on larger suites.
 
+## Related work
+
+The design model — position-independent mutant IDs, result
+reuse by enclosing-function hash, diff-driven runs, mutation
+schemata, weak mutation — comes from
+[mizchi/mutator](https://github.com/mizchi/mutator); this is an
+independent Dart implementation of that model, not a port. The
+JSON report follows the Stryker project's
+mutation-testing-elements schema. See
+[doc/related-work.md](doc/related-work.md) for acknowledgements
+and a comparison with the other Dart mutation testing tools
+(mutation_test, dart_mutant, mutate4dart, test_gates).
+
 ## Documentation
 
 - [doc/mutators.md](doc/mutators.md) — built-in mutators,
@@ -150,3 +163,6 @@ relative, not absolute):
   [example_plugin/README.md](example_plugin/README.md).
 - [doc/verification.md](doc/verification.md) — per-batch
   verification records, Flutter status, demo package, layout.
+- [doc/related-work.md](doc/related-work.md) — acknowledgements
+  (mizchi/mutator, Stryker), comparison with the other Dart
+  mutation testing tools, positioning.
