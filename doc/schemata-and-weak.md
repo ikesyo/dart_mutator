@@ -83,6 +83,19 @@ cached exactly like classic verdicts, with an added `origin` field
 classic and schemata modes is allowed for final verdicts — the
 verdict, not the mechanism, is what is cached.
 
+**Parallel evaluation (`--jobs`, batch 8).** Driver processes
+only read the instrumented file, so with `--jobs <n>` up to `n`
+mutants are evaluated concurrently, each as a queue of driver
+runs over its selected test files (same order and early exits as
+the serial loop). Driver compilation and the per-driver baseline
+run happen once per test file and are shared between concurrent
+evaluations. Outcomes are recorded in the original mutant order
+after the pool settles, so verdicts and the report are identical
+for any `--jobs` value. What stays serial: the classic
+re-verification of apparent survivors (it rewrites the file in
+place) and everything outside the session. The weak dry run is
+unchanged — it still runs one driver per test file, serially.
+
 ## Weak mutation (`--weak`)
 
 Opt-in; may be combined with `--schemata` (the dry run is separate
@@ -184,3 +197,15 @@ main runs):
 
 Watch: `--watch --schemata --weak` prints that both flags are
 ignored in watch mode and runs the classic path (verified).
+
+Batch 8 (2026-11-21, this VM): `--jobs` differential on the
+example (fresh copies, cold cache) — jobs=1 and jobs=4 both
+27/3/1 (27 killed by driver runs, 3 re-verified, 0 flips), with
+reports identical modulo per-mutant durations; walls 41.0 s vs
+40.4 s. The ~13 s of one-time driver compiles and the serial
+classic re-verifications bound what evaluation parallelism can
+win here, and this VM's ~1.5 shared CPUs leave little headroom
+for the rest: the 30 driver runs' summed durations grow from
+2,939 ms (jobs=1) to 12,696 ms (jobs=4) — the same work,
+overlapped and contending. On multi-core hardware the
+evaluation phase is the part that scales.

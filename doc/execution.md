@@ -95,7 +95,7 @@ Exit codes (backward compatible with 0.1.0 where they existed):
 |---|---|
 | 0 | no mutant survived (and the gate, if set, passed) |
 | 1 | at least one mutant survived. Also the code when the threshold gate fails — a failed gate implies survivors exist, and the summary/stderr say explicitly that the gate failed |
-| 2 | usage error (unknown option, bad `--threshold-break`, missing target) |
+| 2 | usage error (unknown option, bad `--threshold-break` or `--jobs`, missing target) |
 | 3 | another run owns the target (a live session marker exists), or a previous run's residue could not be recovered |
 | 4 | baseline failure: the unmutated tests do not pass |
 
@@ -145,6 +145,28 @@ mutated file:
   package:test do not contain these.
 - otherwise → `Killed`
 
+## Parallelism (`--jobs`)
+
+`--jobs <n>` (default 1) bounds how many subprocesses the two
+phases that never rewrite sources may run at once:
+
+- **Schemata evaluation**: up to `n` mutants are evaluated
+  concurrently, each as a queue of driver processes over its
+  selected test files. Driver builds are shared per test file.
+- **Coverage collection**: up to `n` of the per-case
+  `dart test --name ...` probe runs execute concurrently.
+
+Everything that rewrites a lib file in place stays serial, by
+construction: classic mutant runs, schemata survivor
+re-verification, case-level judging, kill-matrix runs, and the
+weak dry runs. Both parallel phases collect outcomes into
+per-item slots and the runner assembles, records and caches them
+sequentially in mutant order, so verdicts, reports and the cache
+are identical for any `--jobs` value (verified by differential
+tests and on the bundled example — see the measured-results
+sections of [schemata-and-weak.md](schemata-and-weak.md) and
+[coverage.md](coverage.md)). `--jobs` is ignored in watch mode.
+
 ## Usage
 
 ```sh
@@ -156,8 +178,10 @@ dart run bin/dart_mutator.dart <target-package-dir> --threshold-break 80
 dart run bin/dart_mutator.dart <target-package-dir> --reporter agent
 dart run bin/dart_mutator.dart <target-package-dir> --kill-matrix
 dart run bin/dart_mutator.dart <target-package-dir> --schemata
+dart run bin/dart_mutator.dart <target-package-dir> --schemata --jobs 4
 dart run bin/dart_mutator.dart <target-package-dir> --weak
 dart run bin/dart_mutator.dart <target-package-dir> --coverage
+dart run bin/dart_mutator.dart <target-package-dir> --coverage --jobs 4
 dart run bin/dart_mutator.dart <target-package-dir> --coverage --kill-matrix
 dart run bin/dart_mutator.dart <target-package-dir> --watch
 dart run bin/dart_mutator.dart <target-package-dir> --reporter-plugin 'dart /path/to/example_plugin/tool/survivors_reporter.dart'

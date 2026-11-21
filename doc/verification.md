@@ -321,6 +321,62 @@ Flutter: see the Flutter section above — resolution now
 succeeds on the real SDK target; typed mutators and the
 pre-check are active there.
 
+### Batch 8 (2026-11-21, Dart SDK 3.13.3, this VM)
+
+`--jobs <n>` parallelism for the two phases that never rewrite
+sources: schemata driver evaluation (up to `n` mutants, each a
+queue of driver runs over its selected test files; driver
+builds memoised per test file) and per-case coverage
+collection (up to `n` concurrent `dart test --name` probe
+runs). Classic in-place runs — including schemata survivor
+re-verification and case-level judging — kill-matrix runs and
+the weak dry run stay serial. Invalid `--jobs` values
+(non-integer, < 1) are a usage error (exit 2); watch mode
+ignores `--jobs` (it runs the classic path).
+
+Determinism (the acceptance property: both parallel phases
+gather outcomes into per-item slots and the runner assembles,
+records and caches them sequentially in mutant order, so cache
+writes stay single-writer):
+
+- New differential tests (batch8_test.dart) on a fixture
+  package: schemata jobs=1 vs jobs=2 — identical verdict sets,
+  schemata counters (killed-by-driver, driver runs,
+  re-verified) and report JSON modulo per-mutant durations;
+  coverage jobs=1 vs jobs=2 — identical collection results
+  (the cached per-case reached sets), verdicts, case-level
+  killedBy/coveredBy, collection run counts and report JSON
+  modulo durations. Pool unit tests pin result ordering (task
+  order, never completion order), the concurrency bound, and
+  strict sequentiality at limit 1.
+- On `example/` (fresh copies, cold cache): schemata jobs=1
+  and jobs=4 both **27 killed / 3 survived / 1 CompileError**,
+  reports identical modulo durations; coverage jobs=1 and
+  jobs=4 likewise (49 collection runs, 23 judging case runs
+  in both).
+
+Measured walls on this VM (~1.5 shared CPUs; every case/driver
+run is CPU-bound source compilation, so there are no spare
+cores for parallelism to exploit here — the parallel phases
+are the parts that scale with real cores elsewhere):
+
+| run | jobs=1 | jobs=4 |
+|---|---|---|
+| example `--schemata` wall | 41.0 s | 40.4 s |
+| example `--coverage` wall | 121.9 s | 122.0 s |
+| coverage collection only (pricing pair, 16 cases, direct `collectCaseCoverage`) | 19.7 s | 22.7 s |
+
+That the jobs=4 runs really overlapped is visible in the
+schemata counters: the 30 driver runs' summed durations grow
+from 2,939 ms (jobs=1) to 12,696 ms (jobs=4) — the same work,
+stretched by CPU contention.
+
+Tool itself:
+
+- `dart test` — **119 tests, all passed** (109 pre-batch-8 +
+  10 new: 6 pool, 2 CLI validation, 2 E2E differentials)
+- `dart analyze` — **No issues found**
+
 ## Layout
 
 ```

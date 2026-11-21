@@ -95,7 +95,10 @@ Where the others are stronger, plainly:
 - **mutate4dart** has the workflow ergonomics dart_mutator
   lacks: a YAML config file, thresholds, many report formats,
   and parallel shadow workspaces for large codebases.
-  dart_mutator has no config file and runs mutants serially.
+  dart_mutator has no config file, and its classic execution
+  path runs mutants serially (`--jobs` parallelises only the
+  schemata evaluation and coverage collection phases, whose work
+  never rewrites sources).
   Its mutators are operator-level and, without resolved types,
   some generated mutants are invalid.
 - **mutation_test** is the oldest and simplest of the set;

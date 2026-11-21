@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0 (2026-11-21)
+
+Parallel fast paths.
+
+- Added: `--jobs <n>` runs up to `n` subprocesses concurrently
+  in the two phases that never rewrite sources — schemata
+  driver evaluation and per-test-case coverage collection.
+  Classic in-place runs (including schemata survivor
+  re-verification and case-level judging), kill-matrix runs
+  and the weak dry run stay serial. Invalid values
+  (non-integer, < 1) are a usage error (exit 2); watch mode
+  ignores `--jobs`.
+- Determinism: both phases gather outcomes into per-item
+  slots and the runner assembles, records and caches them
+  sequentially in mutant order (cache writes stay
+  single-writer), so verdicts, reports and cache contents are
+  identical for any `--jobs` value — pinned by differential
+  tests (jobs=1 vs jobs=2 on a fixture; jobs=1 vs jobs=4 on
+  the bundled example, 27/3/1 in both modes).
+
 ## 0.4.1 (2026-11-21)
 
 Analyzer and SDK floor upgrade.
