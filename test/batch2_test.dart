@@ -254,7 +254,10 @@ dependencies:
         final error = await checker.check(typeError, source);
         expect(error, isNotNull,
             reason: 'double result returned as int must not compile');
-        expect(error, contains('RETURN_OF_INVALID_TYPE_FROM_FUNCTION'));
+        // Analyzer 13 renamed the error model: the signature now uses
+        // DiagnosticCode.lowerCaseUniqueName (the batch 2 record in
+        // doc/mutators.md shows the old upper-case form).
+        expect(error, contains('return_of_invalid_type_from_function'));
 
         final compilable = mutants.singleWhere((m) =>
             m.functionName == 'roundedTotal' &&
