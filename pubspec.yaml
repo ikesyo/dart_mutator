@@ -2,8 +2,8 @@ name: dart_mutator
 description: Diff-driven mutation testing for Dart (mizchi/mutator style) - position-independent mutant identity and function-hash result reuse.
 version: 0.4.1
 publish_to: none
-repository: https://github.com/ikesyo/dart-mutator
-issue_tracker: https://github.com/ikesyo/dart-mutator/issues
+repository: https://github.com/ikesyo/dart_mutator
+issue_tracker: https://github.com/ikesyo/dart_mutator/issues
 
 environment:
   sdk: ^3.11.0
