@@ -43,8 +43,8 @@ Distributed from this repository; not published to pub.dev.
 
 ## Requirements
 
-- Dart SDK (developed and measured with 3.13.3). The target
-  package must have tests runnable by `dart test`
+- Dart SDK **>= 3.11** (developed and measured with 3.13.3).
+  The target package must have tests runnable by `dart test`
   (package:test); Flutter targets need `flutter` on PATH.
 - `git` on PATH for `--since`.
 
@@ -108,11 +108,11 @@ relative, not absolute):
 - **Flutter support is the classic path only, verified against
   a real Flutter SDK** (Flutter 3.50.1 / Dart 3.14.0, see
   doc/verification.md): detection is pubspec-based and runs use
-  `flutter test`. On Flutter targets the pinned analyzer cannot
-  resolve current Flutter SDK sources, so generation falls back
-  to syntactic — typed mutators and the pre-run compile check
-  are disabled there — and `--schemata` / `--weak` /
-  `--coverage` are VM-only and degrade to the classic path.
+  `flutter test`. Since batch 7 (analyzer 13) the Flutter SDK
+  sources resolve, so typed mutators and the pre-run compile
+  check are active on Flutter targets too; `--schemata` /
+  `--weak` / `--coverage` remain VM-only and degrade to the
+  classic path there.
 - The stock CLI binary cannot load mutator plugins; custom
   mutators require composing your own entrypoint (inherent to
   Dart/AOT). Reporter plugins work from the stock CLI.

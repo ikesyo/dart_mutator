@@ -33,18 +33,34 @@ and manual checks agree with the tool both ways (hand-applying
 `>=` -> `>` leaves all tests green; hand-applying the fold
 `+` -> `-` fails 2 tests, matching the tool's Killed verdict).
 
-What the real-SDK trial found:
+What the real-SDK trial found (batch 6, analyzer 7.7.1):
 
 - analyzer 7.7.1 cannot resolve current Flutter SDK sources (its
   summary2 throws on Dart 3.10 dot shorthands in the SDK). Before
-  batch 6 this crashed the whole run during generation; now
-  resolution failure degrades the target to syntactic generation
-  with a one-time warning — typed mutators and the pre-run
-  compile check are disabled for such targets.
+  batch 6 this crashed the whole run during generation; batch 6
+  made resolution failure degrade the target to syntactic
+  generation with a one-time warning — typed mutators and the
+  pre-run compile check were disabled for such targets.
 - `--schemata`, `--weak` and `--coverage` are VM-only: on a
   Flutter target each logs that fact and the run proceeds on the
   classic path, producing identical verdicts (4/1/0 in all three
   runs).
+
+**Batch 7 re-check (analyzer 13.3.0): resolution now succeeds.**
+The same `example_flutter/` target, cache cleared, produces
+**10 mutants: 7 killed / 3 survived / 0 CompileError, score
+70.0%** — with no fallback warning. The 5 mutants batch 6 saw
+under syntactic generation keep their exact verdicts (4 killed /
+the deliberate `>=` survivor); the 5 additional mutants are
+typed `MethodExpression` mutants that only exist now that
+resolution works (`isNotEmpty -> isEmpty` killed,
+`isEmpty -> isNotEmpty` killed, `isBefore -> isAfter` killed,
+`round -> floor` and `round -> ceil` survived — the fixture's
+totals are whole numbers, so floor/ceil agree with round). The
+pre-run compile check is active on Flutter targets too (10
+mutants checked, avg 30.4 ms/mutant). `--schemata` still logs
+its VM-only note and proceeds classically (all 10 verdicts
+reused, identical totals).
 
 Historical record (batch 2, fake executable, before a real SDK was
 available): unit tests (detection + command construction) and an
@@ -229,6 +245,81 @@ the pubspec description and the docs. A publish dry-run (on a
 copy with `publish_to` removed) validates with a single
 potential issue — the plural `docs/` directory — fixed by
 renaming it to `doc/`; the re-run validates clean.
+
+### Batch 7 (2026-11-21, Dart SDK floor 3.11, analyzer 13.3.0)
+
+Version pairing (evidence): the newest analyzer overall,
+14.7.0, requires Dart `^3.13.0` — above the intended floor.
+**analyzer 13.3.0** is the newest stable that runs on the new
+floor: its pubspec declares `sdk: ^3.11.0`, it resolves under
+the local Dart 3.13.3, and its `_fe_analyzer_shared` 103.0.0
+marks the `dot-shorthands` experiment `isEnabledByDefault` with
+`experimentEnabledVersion` 3.10 — i.e. Dart 3.10 syntax is
+fully supported by the resolved path. The floor is therefore
+`sdk: ^3.11.0` with `analyzer: ^13.3.0`; `lints` is restored
+to the current `^6.1.0`.
+
+Migration breakage (7.7.1 -> 13.3.0), all in
+`generator.dart` / `resolver.dart` / the example plugin:
+
+- `AnalysisError` -> `Diagnostic` (`result.errors` ->
+  `result.diagnostics`, `errorCode.uniqueName` ->
+  `diagnosticCode.lowerCaseUniqueName`). One observable
+  consequence: pre-check `statusReason` strings now carry the
+  lower-case code form (`return_of_invalid_type_from_function:
+  ...` instead of `CompileTimeErrorCode.RETURN_OF_...`); one
+  batch-2 test expectation was updated accordingly.
+- `DefaultFormalParameter` was removed; const-context detection
+  now keys on `FormalParameterDefaultClause`.
+- `NamedCompilationUnitMember` was removed; class/enum names
+  come from `namePart.typeName`, mixin/extension names from
+  their `name` token. This also fixes a latent 7.7.1 crash:
+  `ExtensionDeclaration` was not a `NamedCompilationUnitMember`,
+  so generating mutants for a file with an extension method
+  threw a cast exception; extensions now generate normally.
+
+Mutant-id stability (the core promise — ids embed AST class
+names and child indexes, so an analyzer upgrade could silently
+invalidate every cached verdict):
+
+- `example/` full run, cold cache: **all 31 mutant ids and
+  verdicts byte-identical** to an analyzer 7.7.1 baseline run
+  (27 killed / 3 survived / 1 CompileError, same survivors).
+- Two syntactic probes diffed against 7.7.1 generation: named
+  arguments, named record fields, parameter default values,
+  getters/setters, mixins, enums with methods, string
+  interpolation, cascades, index expressions, switch
+  expressions, list literals, `await`, local functions —
+  **all ids identical**. Two analyzer-13 restructurings are
+  normalized in `_astPath` to achieve this: the
+  `NamedExpression` split (`NamedArgument` /
+  `RecordLiteralNamedField`, whose wrapped value's child index
+  also shifted 1 -> 0 when the name became a token), and the
+  `DefaultFormalParameter` split (collapsed back from
+  `RegularFormalParameter` + `FormalParameterDefaultClause`,
+  with the default value's index biased back to its old slot).
+
+Dot shorthands: a new regression test (batch7_test.dart) uses
+the exact shape that crashed 7.7.1's summary2 — a dot shorthand
+in a default parameter value — in the same file as a typed
+mutator target. Under 13.3.0 the file resolves
+(`resolutionBroken` stays false), the typed
+`startsWith -> endsWith` mutant fires (impossible on the
+syntactic fallback) and is Killed end-to-end. The batch-6
+graceful-degradation path remains as a safety net for syntax
+newer than the pinned analyzer and its no-crash test still
+passes.
+
+Tool itself:
+
+- `dart test` — **109 tests, all passed** (104 pre-batch-7 +
+  5 new: 4 id-stability, 1 dot-shorthand resolved path)
+- `dart analyze` — **No issues found** (root and
+  `example_plugin/`, whose tests also pass: 4/4)
+
+Flutter: see the Flutter section above — resolution now
+succeeds on the real SDK target; typed mutators and the
+pre-check are active there.
 
 ## Layout
 

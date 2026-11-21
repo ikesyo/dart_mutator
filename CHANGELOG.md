@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.1 (2026-11-21)
+
+Analyzer and SDK floor upgrade.
+
+- Changed: minimum Dart SDK raised from 3.5 to **3.11**
+  (`sdk: ^3.11.0`), and the analyzer dependency from `^7.7.1`
+  to **`^13.3.0`** (the newest analyzer line that runs on Dart
+  3.11; 14.x requires Dart 3.13). The dev-only `lints`
+  constraint is restored to the current `^6.1.0`.
+- Fixed: code using Dart 3.10 **dot shorthands** is now
+  analysed through the resolved path — typed mutators and the
+  pre-run compile check apply, including on Flutter targets
+  (whose SDK sources previously failed to resolve and silently
+  degraded the whole target to syntactic generation).
+- Fixed: generating mutants for a file containing an
+  extension method no longer throws (analyzer 7.7.1's
+  enclosing-scope cast did not cover `ExtensionDeclaration`).
+- Mutant ids are unchanged: the generator normalizes the two
+  analyzer-13 AST restructurings that would otherwise have
+  renamed id segments (the `NamedExpression` split and the
+  `DefaultFormalParameter` split). Verified byte-identical
+  against an analyzer 7.7.1 baseline on the bundled example
+  (31/31 ids and verdicts) and on syntactic probes.
+- Note: pre-check `statusReason` strings now use the
+  analyzer's lower-case diagnostic code form
+  (`return_of_invalid_type_from_function: ...`).
+
 ## 0.4.0 (2026-11-21)
 
 Release hardening.
