@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:watcher/watcher.dart';
 
+import 'aggregation.dart';
 import 'agent.dart';
 import 'gate.dart';
 import 'plugin.dart';
@@ -85,6 +86,8 @@ Future<int> runDartMutator(
           return 2;
         }
         opts.jobs = value;
+      case '--no-test-optimization':
+        opts.testOptimization = false;
       case '--watch':
         opts.watch = true;
       case '-h':
@@ -209,6 +212,15 @@ void _usage() {
       'parallelise — classic in-place runs always stay serial, and '
       'results are identical for any <n>)');
   stderr.writeln(
+      '  --no-test-optimization  disable aggregated test execution: '
+      'by default the classic path aggregates each run\'s selected '
+      'test files into one generated suite '
+      '($aggregatedEntrypointPath) so the test runner compiles them '
+      'once per run instead of once per file; files whose semantics '
+      'aggregation would change (e.g. @TestOn/@Timeout/@OnPlatform/'
+      '@Skip annotations) always run as separate suites, and '
+      '--kill-matrix runs are never aggregated');
+  stderr.writeln(
       '  --watch              rerun on .dart changes under lib/ and test/ '
       '(debounced, cache-reusing) until SIGINT');
   stderr.writeln('  --report <path>      JSON report path '
@@ -240,6 +252,7 @@ class _Options {
   var weak = false;
   var coverage = false;
   var jobs = 1;
+  var testOptimization = true;
 
   /// Custom-mutator plugins composed in by the caller of
   /// [runDartMutator]; never set from the command line.
@@ -269,6 +282,7 @@ Future<int> _runOnce(String target, _Options opts) async {
       weak: opts.weak,
       coverage: opts.coverage,
       jobs: opts.jobs,
+      testOptimization: opts.testOptimization,
       plugins: opts.plugins,
       log: (m) => stderr.writeln(m),
     );
@@ -433,6 +447,8 @@ Future<int> _runOnce(String target, _Options opts) async {
 /// Content hashes of every .dart file under lib/ and test/, used by
 /// watch mode to tell real edits apart from the tool's own mutant
 /// writes (a write + restore cycle ends with identical content).
+/// The generated aggregated-test entrypoint is excluded: a run
+/// creates and deletes it, which must not look like an edit.
 Future<Map<String, String>> _dartFileHashes(String target) async {
   final hashes = <String, String>{};
   for (final sub in ['lib', 'test']) {
@@ -440,6 +456,10 @@ Future<Map<String, String>> _dartFileHashes(String target) async {
     if (!await dir.exists()) continue;
     await for (final e in dir.list(recursive: true)) {
       if (e is File && e.path.endsWith('.dart')) {
+        if (p.relative(e.path, from: target).replaceAll('\\', '/') ==
+            aggregatedEntrypointPath) {
+          continue;
+        }
         hashes[e.path] =
             sha256.convert(utf8.encode(await e.readAsString())).toString();
       }

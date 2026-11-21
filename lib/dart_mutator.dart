@@ -1,6 +1,7 @@
 /// Diff-driven mutation testing for Dart.
 library;
 
+export 'src/aggregation.dart';
 export 'src/agent.dart';
 export 'src/cache.dart';
 export 'src/cli.dart';

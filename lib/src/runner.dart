@@ -6,6 +6,7 @@ import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/source/line_info.dart';
 import 'package:path/path.dart' as p;
 
+import 'aggregation.dart';
 import 'cache.dart';
 import 'coverage.dart';
 import 'differ.dart';
@@ -357,6 +358,13 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 /// re-verification and case-level judging) always stay serial.
 /// Outcomes are assembled and recorded in mutant order, so
 /// verdicts, reports and cache contents do not depend on [jobs].
+///
+/// With [testOptimization] (batch 9, the default), classic test
+/// invocations — mutant runs, the baseline, and schemata survivor
+/// re-verification — aggregate the selected test files into one
+/// generated suite (see aggregation.dart) so the runner compiles
+/// them once per run instead of once per file. It is disabled
+/// for [killMatrix] runs regardless of this flag.
 Future<RunSummary> runMutationTesting(
   String targetDir, {
   String? since,
@@ -367,6 +375,7 @@ Future<RunSummary> runMutationTesting(
   bool weak = false,
   bool coverage = false,
   int jobs = 1,
+  bool testOptimization = true,
   List<MutatorPlugin> plugins = const [],
   void Function(String message)? log,
 }) async {
@@ -389,6 +398,7 @@ Future<RunSummary> runMutationTesting(
       weak: weak,
       coverage: coverage,
       jobs: jobs,
+      testOptimization: testOptimization,
       plugins: plugins,
       log: log,
     );
@@ -407,6 +417,7 @@ Future<RunSummary> _runGuarded(
   bool weak = false,
   bool coverage = false,
   int jobs = 1,
+  bool testOptimization = true,
   List<MutatorPlugin> plugins = const [],
   void Function(String message)? log,
 }) async {
@@ -414,6 +425,26 @@ Future<RunSummary> _runGuarded(
   final flutter = await isFlutterTarget(targetDir);
   if (flutter) {
     log?.call('flutter target detected: using `flutter test`');
+  }
+  // Test optimization (batch 9): one aggregator per run, created
+  // (and its leftover check done) before the import graph is
+  // built, so a generated entrypoint can never be mistaken for a
+  // user test file. Kill-matrix runs get none: their per-file
+  // killedBy attribution needs per-file invocations.
+  final aggregator = testOptimization && !killMatrix
+      ? TestAggregator(targetDir: targetDir, flutter: flutter, log: log)
+      : null;
+  if (testOptimization && killMatrix) {
+    log?.call('test optimization is disabled for --kill-matrix '
+        'runs (per-file killedBy attribution)');
+  }
+  if (aggregator != null) {
+    await aggregator.prepare();
+    if (aggregator.enabled) {
+      log?.call('test optimization: selected test files are '
+          'aggregated into $aggregatedEntrypointPath (disable '
+          'with --no-test-optimization)');
+    }
   }
   ResolvedTarget? resolved;
   if (libFiles.isNotEmpty) {
@@ -432,6 +463,7 @@ Future<RunSummary> _runGuarded(
       libFiles: libFiles,
       flutter: flutter,
       resolved: resolved,
+      aggregator: aggregator,
       since: since,
       force: force,
       noBaseline: noBaseline,
@@ -444,6 +476,7 @@ Future<RunSummary> _runGuarded(
       log: log,
     );
   } finally {
+    await aggregator?.dispose();
     resolved?.dispose();
   }
 }
@@ -453,6 +486,7 @@ Future<RunSummary> _run(
   required List<String> libFiles,
   required bool flutter,
   required ResolvedTarget? resolved,
+  required TestAggregator? aggregator,
   required String? since,
   required bool force,
   required bool noBaseline,
@@ -580,6 +614,24 @@ Future<RunSummary> _run(
     }
   }
 
+  /// One classic test invocation over [testFiles] (or the whole
+  /// suite when [wholeSuite]): with test optimization, the files
+  /// go through the aggregator — a whole-suite invocation then
+  /// names every test file explicitly (the same suite, aggregated)
+  /// instead of passing no paths at all.
+  Future<(int, String)> runClassicTests(
+    List<String> testFiles, {
+    required bool wholeSuite,
+  }) async {
+    if (aggregator == null) {
+      return _runTests(targetDir, wholeSuite ? const [] : testFiles,
+          flutter: flutter);
+    }
+    final paths = await aggregator
+        .suitePathsFor(wholeSuite ? graph.testFiles : testFiles);
+    return _runTests(targetDir, paths, flutter: flutter);
+  }
+
   if (shouldRunBaseline(
       noBaseline: noBaseline, mutantsToExecute: toExecute.length)) {
     final anyFallback = toExecute.any((m) => selections[m.file]!.fallback);
@@ -588,14 +640,12 @@ Future<RunSummary> _run(
         for (final m in toExecute) ...selections[m.file]!.tests,
     }.toList()
       ..sort();
-    final effectiveBaselineTests =
-        anyFallback ? const <String>[] : baselineTests;
     log?.call(anyFallback
         ? 'baseline: running whole test suite on unmutated code'
-        : 'baseline: running ${effectiveBaselineTests.length} selected '
+        : 'baseline: running ${baselineTests.length} selected '
             'test file(s) on unmutated code');
     final baseline =
-        await _runTests(targetDir, effectiveBaselineTests, flutter: flutter);
+        await runClassicTests(baselineTests, wholeSuite: anyFallback);
     if (baseline.$1 != 0) {
       throw BaselineFailure(baseline.$2);
     }
@@ -700,8 +750,9 @@ Future<RunSummary> _run(
         return _executeMutantMatrix(
             targetDir, mutant, source, selection, flutter);
       }
-      final status =
-          await _executeMutant(targetDir, mutant, source, selection, flutter);
+      final status = await _executeMutant(
+          targetDir, mutant, source, selection, flutter,
+          aggregator: aggregator);
       return MutantResult(
         mutant,
         status.$1,
@@ -1303,17 +1354,26 @@ Future<(MutantStatus, int)> _executeMutant(
   Mutant mutant,
   String originalSource,
   TestSelection selection,
-  bool flutter,
-) async {
+  bool flutter, {
+  TestAggregator? aggregator,
+}) async {
   final file = File(p.join(targetDir, mutant.file));
   final sw = Stopwatch()..start();
   final guard = SessionGuard.current;
   guard?.protect(mutant.file, originalSource);
   try {
     await file.writeAsString(mutant.applyTo(originalSource));
-    final (exitCode, output) = await _runTests(
-        targetDir, selection.fallback ? const [] : selection.tests,
-        flutter: flutter);
+    // With test optimization, the selection's files are invoked
+    // through the aggregator (a fallback selection aggregates
+    // every test file — the whole suite, named explicitly); an
+    // empty selection still means the whole-suite invocation.
+    final suitePaths = aggregator != null
+        ? await aggregator.suitePathsFor(selection.tests)
+        : selection.fallback
+            ? const <String>[]
+            : selection.tests;
+    final (exitCode, output) =
+        await _runTests(targetDir, suitePaths, flutter: flutter);
     sw.stop();
     if (exitCode == 0) {
       return (MutantStatus.survived, sw.elapsedMilliseconds);
