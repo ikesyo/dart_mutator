@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'coverage.dart';
 import 'mutant.dart';
+import 'pool.dart';
 import 'schemata.dart';
 import 'session_guard.dart';
 import 'target.dart';
@@ -124,7 +125,11 @@ class SchemataFileSession {
   final String dartExe;
   final void Function(String message) log;
 
-  final _drivers = <String, _Driver?>{};
+  /// testFile -> the future building its driver. Memoised as a
+  /// future (batch 8) so that concurrent mutant evaluations under
+  /// `--jobs` share one compile + baseline run per test file
+  /// instead of racing to build the same driver twice.
+  final _drivers = <String, Future<_Driver?>>{};
 
   /// Mutant driver runs performed (excluding per-driver baseline
   /// runs and compiles), their total wall time, and total one-time
@@ -207,8 +212,11 @@ class SchemataFileSession {
   String get _libImport =>
       'package:$packageName/${libFile.substring('lib/'.length)}';
 
-  Future<_Driver?> _driverFor(String testFile) async {
-    if (_drivers.containsKey(testFile)) return _drivers[testFile];
+  Future<_Driver?> _driverFor(String testFile) {
+    return _drivers.putIfAbsent(testFile, () => _buildDriver(testFile));
+  }
+
+  Future<_Driver?> _buildDriver(String testFile) async {
     final dir = driversDirOf(targetDir);
     final name =
         'schemata_${_sanitize(libFile)}__${_sanitize(testFile)}.dart';
@@ -254,10 +262,8 @@ class SchemataFileSession {
     if (baseline.exitCode != 0 || baseline.timedOut) {
       log('  $libFile / $testFile: schemata disabled for this test '
           'file (baseline driver run failed, exit ${baseline.exitCode})');
-      _drivers[testFile] = null;
       return null;
     }
-    _drivers[testFile] = driver;
     return driver;
   }
 
@@ -330,6 +336,17 @@ class CaseCoverageResult {
 /// file-level behaviour for it — mirroring the weak dry run's
 /// trust rule. A compile error in the instrumented file poisons
 /// every file at once. The lib file is always restored.
+///
+/// With [jobs] > 1 (batch 8) the per-case runs execute
+/// concurrently through [runPooled] — they are independent
+/// subprocesses against the probe-instrumented (unmutated) source,
+/// each with its own probe file, and nothing is rewritten while
+/// collection runs. The trust rules above are then replayed over
+/// the outcomes in the original (file, case) order, so the
+/// returned [CaseCoverageResult.byFile] is identical for any
+/// [jobs] value; only the run count can differ (runs a serial
+/// collection would have skipped after a failure have already
+/// happened, and their outcomes are discarded by the replay).
 Future<CaseCoverageResult> collectCaseCoverage({
   required String targetDir,
   required String libFile,
@@ -338,6 +355,7 @@ Future<CaseCoverageResult> collectCaseCoverage({
   required Map<String, List<String>> testCases,
   required String dartExe,
   required void Function(String message) log,
+  int jobs = 1,
 }) async {
   final indices = <String, int>{
     for (final (i, m) in probed.indexed) m.id: i,
@@ -359,10 +377,42 @@ Future<CaseCoverageResult> collectCaseCoverage({
   final guard = SessionGuard.current;
   guard?.protect(libFile, originalSource);
   await file.writeAsString(instrumented);
-  final byFile = <String, Map<String, Set<int>>?>{};
-  var runs = 0;
-  var poisoned = false;
   try {
+    // Every (test file, case) pair is one work item. Outcomes land
+    // in per-item slots; the assembly below walks them in the
+    // original order and applies the trust rules exactly as the
+    // serial loop did, so the result cannot depend on [jobs].
+    final items = <(String, int, String)>[
+      for (final entry in testCases.entries)
+        for (final (caseIndex, caseName) in entry.value.indexed)
+          (entry.key, caseIndex, caseName),
+    ];
+    final outcomes = await runPooled(items.length, (i) async {
+      final (testFile, caseIndex, caseName) = items[i];
+      final probeFile = File(p.join(dir.path, 'probes', 'cases',
+          '${_sanitize(libFile)}__${_sanitize(testFile)}__$caseIndex.txt'));
+      await probeFile.parent.create(recursive: true);
+      if (await probeFile.exists()) await probeFile.delete();
+      final run = await _runProcess(
+        dartExe,
+        ['test', testFile, '--name', caseNamePattern(caseName)],
+        workingDirectory: targetDir,
+        timeout: driverRunTimeout,
+        environment: {probeFileEnvVar: probeFile.path},
+      );
+      var reached = <int>{};
+      if (await probeFile.exists()) {
+        final (r, _) = parseProbeOutput(await probeFile.readAsString());
+        reached = r;
+      }
+      return (run: run, reached: reached);
+    }, limit: jobs);
+    final outcomeOf = <(String, int), ({DriverRun run, Set<int> reached})>{
+      for (final (i, item) in items.indexed) (item.$1, item.$2): outcomes[i],
+    };
+
+    final byFile = <String, Map<String, Set<int>>?>{};
+    var poisoned = false;
     for (final entry in testCases.entries) {
       final testFile = entry.key;
       if (poisoned) {
@@ -372,18 +422,8 @@ Future<CaseCoverageResult> collectCaseCoverage({
       final perCase = <String, Set<int>>{};
       var failed = false;
       for (final (caseIndex, caseName) in entry.value.indexed) {
-        final probeFile = File(p.join(dir.path, 'probes', 'cases',
-            '${_sanitize(libFile)}__${_sanitize(testFile)}__$caseIndex.txt'));
-        await probeFile.parent.create(recursive: true);
-        if (await probeFile.exists()) await probeFile.delete();
-        final run = await _runProcess(
-          dartExe,
-          ['test', testFile, '--name', caseNamePattern(caseName)],
-          workingDirectory: targetDir,
-          timeout: driverRunTimeout,
-          environment: {probeFileEnvVar: probeFile.path},
-        );
-        runs++;
+        final outcome = outcomeOf[(testFile, caseIndex)]!;
+        final run = outcome.run;
         if (looksLikeCompileError(run.output)) {
           log('  $libFile / $testFile: probe-instrumented file does '
               'not compile; no case coverage for this lib file');
@@ -406,16 +446,11 @@ Future<CaseCoverageResult> collectCaseCoverage({
           failed = true;
           break;
         }
-        var reached = <int>{};
-        if (await probeFile.exists()) {
-          final (r, _) = parseProbeOutput(await probeFile.readAsString());
-          reached = r;
-        }
-        perCase[caseName] = reached;
+        perCase[caseName] = outcome.reached;
       }
       byFile[testFile] = failed ? null : perCase;
     }
-    return CaseCoverageResult(byFile, runs);
+    return CaseCoverageResult(byFile, items.length);
   } finally {
     await file.writeAsString(originalSource);
     guard?.release(libFile);

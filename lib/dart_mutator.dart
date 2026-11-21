@@ -12,6 +12,7 @@ export 'src/graph.dart';
 export 'src/matrix.dart';
 export 'src/mutant.dart';
 export 'src/plugin.dart';
+export 'src/pool.dart';
 export 'src/resolver.dart';
 export 'src/runner.dart';
 export 'src/schemata.dart';

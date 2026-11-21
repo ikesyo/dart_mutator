@@ -76,6 +76,15 @@ Future<int> runDartMutator(
         opts.weak = true;
       case '--coverage':
         opts.coverage = true;
+      case '--jobs':
+        final raw = args[++i];
+        final value = int.tryParse(raw);
+        if (value == null || value < 1) {
+          stderr.writeln('--jobs must be an integer >= 1, got: $raw');
+          _usage();
+          return 2;
+        }
+        opts.jobs = value;
       case '--watch':
         opts.watch = true;
       case '-h':
@@ -194,6 +203,12 @@ void _usage() {
       'running only their covering cases (VM targets only; with '
       '--schemata only the not-reached decision applies)');
   stderr.writeln(
+      '  --jobs <n>           run up to <n> schemata driver processes '
+      'and coverage collection runs in parallel (default 1; only '
+      'the --schemata evaluation and --coverage collection phases '
+      'parallelise — classic in-place runs always stay serial, and '
+      'results are identical for any <n>)');
+  stderr.writeln(
       '  --watch              rerun on .dart changes under lib/ and test/ '
       '(debounced, cache-reusing) until SIGINT');
   stderr.writeln('  --report <path>      JSON report path '
@@ -224,6 +239,7 @@ class _Options {
   var schemata = false;
   var weak = false;
   var coverage = false;
+  var jobs = 1;
 
   /// Custom-mutator plugins composed in by the caller of
   /// [runDartMutator]; never set from the command line.
@@ -252,6 +268,7 @@ Future<int> _runOnce(String target, _Options opts) async {
       schemata: opts.schemata,
       weak: opts.weak,
       coverage: opts.coverage,
+      jobs: opts.jobs,
       plugins: opts.plugins,
       log: (m) => stderr.writeln(m),
     );
@@ -458,6 +475,13 @@ Future<int> _watch(String target, _Options opts) async {
     opts.schemata = false;
     opts.weak = false;
     opts.coverage = false;
+  }
+  if (opts.jobs > 1) {
+    // --jobs only parallelises the schemata/coverage phases, which
+    // watch mode never runs; the classic path is serial.
+    stderr.writeln('[watch] --jobs is ignored in watch mode; '
+        'watch uses the classic (serial) path');
+    opts.jobs = 1;
   }
   var stop = false;
   var rerunRequested = false;

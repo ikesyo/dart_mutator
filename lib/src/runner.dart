@@ -15,6 +15,7 @@ import 'graph.dart';
 import 'matrix.dart';
 import 'mutant.dart';
 import 'plugin.dart';
+import 'pool.dart';
 import 'resolver.dart';
 import 'schemata.dart';
 import 'session_guard.dart';
@@ -120,6 +121,37 @@ class SchemataStats {
   /// At least one driver ran from source because its JIT snapshot
   /// could not be built.
   bool plainFallback = false;
+}
+
+/// One mutant's schemata-driver evaluation (batch 8): the raw
+/// outcome of running the mutant's selected test files through the
+/// session's drivers, before any verdict is recorded. Evaluations
+/// may run concurrently under `--jobs`; the runner records
+/// verdicts sequentially from these outcomes, in mutant order.
+class _SchemataEvaluation {
+  _SchemataEvaluation({
+    required this.driverMs,
+    required this.killingTests,
+    required this.compileError,
+    required this.driverUnavailable,
+    required this.timedOut,
+  });
+
+  /// Total wall time of the mutant's driver runs.
+  final int driverMs;
+
+  /// Selected test files whose driver run failed (or timed out).
+  final List<String> killingTests;
+
+  /// A driver run reported a compile error.
+  final bool compileError;
+
+  /// No trustworthy driver exists for one of the selected test
+  /// files: the mutant takes the classic path instead.
+  final bool driverUnavailable;
+
+  /// A driver run timed out (that run counts as killing).
+  final bool timedOut;
 }
 
 /// Counters for a `--weak` run, accumulated by the runner.
@@ -317,6 +349,14 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 /// [plugins] (batch 5) are custom-mutator plugins composed in by the
 /// caller (see plugin.dart): each one proposes extra mutants per
 /// lib file, which then flow through every phase above unchanged.
+///
+/// With [jobs] > 1 (batch 8), the two phases that never rewrite
+/// sources — schemata driver evaluation and per-case coverage
+/// collection — run up to [jobs] subprocesses concurrently.
+/// Classic in-place runs (including schemata survivor
+/// re-verification and case-level judging) always stay serial.
+/// Outcomes are assembled and recorded in mutant order, so
+/// verdicts, reports and cache contents do not depend on [jobs].
 Future<RunSummary> runMutationTesting(
   String targetDir, {
   String? since,
@@ -326,6 +366,7 @@ Future<RunSummary> runMutationTesting(
   bool schemata = false,
   bool weak = false,
   bool coverage = false,
+  int jobs = 1,
   List<MutatorPlugin> plugins = const [],
   void Function(String message)? log,
 }) async {
@@ -347,6 +388,7 @@ Future<RunSummary> runMutationTesting(
       schemata: schemata,
       weak: weak,
       coverage: coverage,
+      jobs: jobs,
       plugins: plugins,
       log: log,
     );
@@ -364,6 +406,7 @@ Future<RunSummary> _runGuarded(
   bool schemata = false,
   bool weak = false,
   bool coverage = false,
+  int jobs = 1,
   List<MutatorPlugin> plugins = const [],
   void Function(String message)? log,
 }) async {
@@ -396,6 +439,7 @@ Future<RunSummary> _runGuarded(
       schemata: schemata,
       weak: weak,
       coverage: coverage,
+      jobs: jobs,
       plugins: plugins,
       log: log,
     );
@@ -416,6 +460,7 @@ Future<RunSummary> _run(
   required bool schemata,
   required bool weak,
   required bool coverage,
+  required int jobs,
   required List<MutatorPlugin> plugins,
   required void Function(String message)? log,
 }) async {
@@ -830,6 +875,7 @@ Future<RunSummary> _run(
             },
             dartExe: Platform.resolvedExecutable,
             log: slog,
+            jobs: jobs,
           );
           coverageStats.collectionRuns += collected.runs;
           for (final testFile in needCollection) {
@@ -949,17 +995,28 @@ Future<RunSummary> _run(
         }
       }
       if (session != null) {
+        final activeSession = session;
         final toReverify = <(Mutant, int)>[];
         final deferredClassic = <Mutant>[];
         try {
-          for (final mutant in eligible) {
+          // Batch 8: evaluations run through the bounded pool —
+          // with --jobs > 1, up to [jobs] mutants are evaluated
+          // concurrently. One evaluation is a queue of driver
+          // processes for a single mutant (its selected test files
+          // in order, with the serial loop's early exits), and
+          // driver processes only ever read the instrumented file,
+          // so evaluations cannot interfere; driver builds are
+          // memoised per test file inside the session. Recording
+          // below walks the outcomes in the original mutant order,
+          // never in completion order.
+          Future<_SchemataEvaluation> evaluate(Mutant mutant) async {
             final killingTests = <String>[];
             var compileErrorSeen = false;
             var driverUnavailable = false;
             var timedOut = false;
             var driverMs = 0;
             for (final testFile in selection.tests) {
-              final run = await session.runMutant(mutant, testFile);
+              final run = await activeSession.runMutant(mutant, testFile);
               if (run == null) {
                 driverUnavailable = true;
                 break;
@@ -978,10 +1035,27 @@ Future<RunSummary> _run(
                 killingTests.add(testFile);
               }
             }
-            if (driverUnavailable) {
+            return _SchemataEvaluation(
+              driverMs: driverMs,
+              killingTests: killingTests,
+              compileError: compileErrorSeen,
+              driverUnavailable: driverUnavailable,
+              timedOut: timedOut,
+            );
+          }
+
+          final evaluations = await runPooled(
+            eligible.length,
+            (i) => evaluate(eligible[i]),
+            limit: jobs,
+          );
+          for (final (i, evaluation) in evaluations.indexed) {
+            final mutant = eligible[i];
+            final driverMs = evaluation.driverMs;
+            if (evaluation.driverUnavailable) {
               deferredClassic.add(mutant);
               schemataStats.classicFallbacks++;
-            } else if (compileErrorSeen) {
+            } else if (evaluation.compileError) {
               record(MutantResult(
                 mutant,
                 MutantStatus.compileError,
@@ -994,7 +1068,7 @@ Future<RunSummary> _run(
                 completeKillSet: true,
                 origin: 'schemata',
               ));
-            } else if (killingTests.isNotEmpty) {
+            } else if (evaluation.killingTests.isNotEmpty) {
               schemataStats.killedByDriver++;
               record(MutantResult(
                 mutant,
@@ -1002,9 +1076,9 @@ Future<RunSummary> _run(
                 false,
                 driverMs,
                 coveredBy: selection.tests,
-                killedBy: killingTests,
+                killedBy: evaluation.killingTests,
                 fallback: selection.fallback,
-                statusReason: timedOut
+                statusReason: evaluation.timedOut
                     ? 'schemata: driver run timed out (treated as killed)'
                     : null,
                 completeKillSet: true,
