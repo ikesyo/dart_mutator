@@ -58,7 +58,7 @@ class IntegerLiteralIncrementPlugin extends MutatorPlugin {
 /// core's own classification in `generator.dart`).
 bool _startsConstContext(AstNode node) {
   if (node is Annotation ||
-      node is DefaultFormalParameter ||
+      node is FormalParameterDefaultClause ||
       node is Pattern ||
       node is EnumConstantDeclaration) {
     return true;

@@ -82,12 +82,8 @@ const _memberSwaps = <String, Map<String, List<String>>>{
 /// element is the user class, not the core one).
 String? receiverCategory(DartType? type) {
   if (type == null) return null;
-  // dart_mutator pins analyzer ^7.7.1 and uses its (deprecated but
-  // functional) element model for receiver classification.
-  // ignore: deprecated_member_use
   final element = type.element;
   if (element == null) return null;
-  // ignore: deprecated_member_use
   final library = element.library;
   if (library == null || !library.isInSdk) return null;
   return switch (element.name) {
@@ -111,9 +107,9 @@ String? receiverCategory(DartType? type) {
 /// All target-code parsing in dart_mutator passes
 /// `throwIfDiagnostics: false` (here and in graph.dart, runner.dart,
 /// schemata_session.dart, coverage.dart): target code using
-/// language features newer than the pinned analyzer (e.g. dot
-/// shorthands) must degrade to a partial unit — fewer or no mutants
-/// for that file — never crash the run with a parse exception.
+/// language features newer than the pinned analyzer must degrade
+/// to a partial unit — fewer or no mutants for that file — never
+/// crash the run with a parse exception.
 List<Mutant> generateMutants(String filePath, String source) {
   if (isGeneratedFile(filePath)) return const [];
   final result = parseString(content: source, path: filePath, throwIfDiagnostics: false);
@@ -441,7 +437,7 @@ ProposalOutcome mutantsFromProposals({
 bool _inConstContext(List<AstNode> chain) {
   for (final node in chain) {
     if (node is Annotation ||
-        node is DefaultFormalParameter ||
+        node is FormalParameterDefaultClause ||
         node is Pattern ||
         node is EnumConstantDeclaration) {
       return true;
@@ -520,12 +516,51 @@ _Scope? _enclosingScope(List<AstNode> chain, String filePath) {
             node is MixinDeclaration ||
             node is ExtensionDeclaration ||
             node is EnumDeclaration)) {
-      className = (node as NamedCompilationUnitMember).name.lexeme;
+      className = _typeDeclarationName(node);
     }
   }
   if (functionNode == null || functionName == null) return null;
-  final parts = [filePath, if (className != null) className, functionName];
+  final parts = [filePath, ?className, functionName];
   return _Scope(parts.join('::'), functionName, functionNode);
+}
+
+/// The declared name of a class-like declaration node. Analyzer 13
+/// removed the common `NamedCompilationUnitMember` interface: class
+/// and enum declarations expose their name via `namePart.typeName`,
+/// mixins keep a plain `name` token, and extensions keep a nullable
+/// `name` token (an unnamed extension contributes no scope segment,
+/// as before).
+String? _typeDeclarationName(AstNode node) => switch (node) {
+      ClassDeclaration(:final namePart) => namePart.typeName.lexeme,
+      MixinDeclaration(:final name) => name.lexeme,
+      EnumDeclaration(:final namePart) => namePart.typeName.lexeme,
+      ExtensionDeclaration(:final name) => name?.lexeme,
+      _ => null,
+    };
+
+/// AST node class renames across analyzer versions, mapped back to
+/// the names used when mutant ids were first defined (analyzer 7.7).
+/// Mutant ids embed AST class names (see [_astPath]); without this
+/// normalization, an analyzer upgrade would silently change the ids
+/// — and invalidate every cached verdict — for mutants located
+/// under a renamed node, even though the source did not change.
+///
+/// - `NamedExpression` (a named argument, or a named record field)
+///   was split into `NamedArgument` and `RecordLiteralNamedField`
+///   in analyzer 13. Both wrap exactly one expression at the same
+///   child position as the node they replace, so the rename is
+///   purely nominal.
+///
+/// Keys and values are *implementation* class names: [_astPath] is
+/// built from `runtimeType`, which reports e.g. `BinaryExpressionImpl`.
+const _astNodeNameAliases = <String, String>{
+  'NamedArgumentImpl': 'NamedExpressionImpl',
+  'RecordLiteralNamedFieldImpl': 'NamedExpressionImpl',
+};
+
+String _astNodeName(AstNode node) {
+  final name = node.runtimeType.toString();
+  return _astNodeNameAliases[name] ?? name;
 }
 
 /// Structural path from [functionNode] down to [target].
@@ -534,12 +569,37 @@ _Scope? _enclosingScope(List<AstNode> chain, String filePath) {
 /// `<runtimeType>[<index among parent's AST-node children>]`. No offsets,
 /// lines or columns, so adding blank lines/comments *above* the function
 /// does not change it.
+///
+/// Two analyzer-13 AST restructurings are normalized away so paths —
+/// and therefore mutant ids — match the analyzer 7.7 forms (verified
+/// against a 7.7.1 baseline in doc/verification.md):
+///
+/// - A named argument / named record field: in 7.7 the wrapper
+///   (`NamedExpression`) had two AST children, the name label and the
+///   value expression, so the value sat at index 1. In 13 the name
+///   is a plain token, leaving the value at index 0. The value's
+///   index is biased back by +1.
+/// - A parameter default value: in 7.7 the chain was
+///   `DefaultFormalParameter` (children: the parameter node, then
+///   the default value). In 13 it is
+///   `RegularFormalParameter` / `FormalParameterDefaultClause` /
+///   value. The pair is collapsed into the single
+///   `DefaultFormalParameter` segment (keeping the parameter's index
+///   within the parameter list) and the value's index is biased by
+///   +1, matching its old slot after the parameter node.
 String _astPath(AstNode functionNode, AstNode target, List<AstNode> chain) {
   final start = chain.lastIndexWhere((n) => identical(n, functionNode));
-  final segments = <String>[functionNode.runtimeType.toString()];
+  final names = <String>[_astNodeName(functionNode)];
+  final indexes = <int>[-1]; // the function node itself carries no index
+  var indexBias = 0;
   for (var i = start + 1; i < chain.length; i++) {
     final node = chain[i];
     final parent = chain[i - 1];
+    if (node is FormalParameterDefaultClause) {
+      names[names.length - 1] = 'DefaultFormalParameterImpl';
+      indexBias = 1;
+      continue;
+    }
     final siblings = parent.childEntities.whereType<AstNode>().toList();
     var index = -1;
     for (var j = 0; j < siblings.length; j++) {
@@ -548,7 +608,14 @@ String _astPath(AstNode functionNode, AstNode target, List<AstNode> chain) {
         break;
       }
     }
-    segments.add('${node.runtimeType}[$index]');
+    names.add(_astNodeName(node));
+    indexes.add(index + indexBias);
+    indexBias = node is NamedArgument || node is RecordLiteralNamedField
+        ? 1
+        : 0;
   }
-  return segments.join('/');
+  return [
+    for (var i = 0; i < names.length; i++)
+      i == 0 ? names[i] : '${names[i]}[${indexes[i]}]',
+  ].join('/');
 }

@@ -442,7 +442,7 @@ Future<RunSummary> _run(
   if (resolved != null && resolved.resolutionBroken) {
     log?.call('warning: analyzer resolution failed partway (the '
         'target likely uses language features newer than the '
-        'pinned analyzer supports, e.g. dot shorthands); affected '
+        'pinned analyzer supports); affected '
         'files fell back to syntactic generation, and the pre-run '
         'compile check is disabled from that point');
   }

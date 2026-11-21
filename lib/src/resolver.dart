@@ -4,7 +4,6 @@ import 'package:analyzer/dart/analysis/analysis_context.dart';
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/diagnostic/diagnostic.dart';
-import 'package:analyzer/error/error.dart';
 import 'package:path/path.dart' as p;
 
 import 'mutant.dart';
@@ -14,8 +13,9 @@ import 'session_guard.dart';
 /// code's unique name plus its message text. Offsets are deliberately
 /// excluded — a mutant shifts offsets inside its function, and the
 /// same pre-existing error should still match.
-String errorSignature(AnalysisError error) => '${error.errorCode.uniqueName}: '
-    '${error.problemMessage.messageText(includeUrl: false)}';
+String errorSignature(Diagnostic diagnostic) =>
+    '${diagnostic.diagnosticCode.lowerCaseUniqueName}: '
+    '${diagnostic.problemMessage.messageText(includeUrl: false)}';
 
 /// The signatures in [mutantSignatures] that are not accounted for
 /// by [baselineSignatures] (multiset difference). Returns the new
@@ -78,11 +78,13 @@ class ResolvedTarget {
   /// Set once any resolution call throws. package:analyzer can fail
   /// *hard* (an unhandled exception, not an error result) on code
   /// using language features newer than the pinned analyzer
-  /// supports: summarizing Flutter SDK sources that use dot
-  /// shorthands (Dart 3.10) throws `Missing implementation of
-  /// visitDotShorthandPropertyAccess` inside summary2. When that
-  /// happens the whole target degrades gracefully: this and all
-  /// later resolutions return null, so generation falls back to
+  /// supports: under analyzer 7.7.1, summarizing Flutter SDK
+  /// sources that use dot shorthands (Dart 3.10) threw
+  /// `Missing implementation of visitDotShorthandPropertyAccess`
+  /// inside summary2 (batch 6). Analyzer 13 understands that
+  /// syntax, but the safety net stays: when resolution fails the
+  /// whole target degrades gracefully — this and all later
+  /// resolutions return null, so generation falls back to
   /// syntactic per file and the pre-run compile check disables
   /// itself (its mutants are judged by test runs instead).
   bool _resolutionBroken = false;
@@ -105,10 +107,12 @@ class ResolvedTarget {
 
   /// Severity-ERROR analysis errors of [targetRelative] as it
   /// currently stands on disk, or null when it cannot be resolved.
-  Future<List<AnalysisError>?> errorsOf(String targetRelative) async {
+  Future<List<Diagnostic>?> errorsOf(String targetRelative) async {
     final result = await resolvedUnit(targetRelative);
     if (result == null) return null;
-    return result.errors.where((e) => e.severity == Severity.error).toList();
+    return result.diagnostics
+        .where((e) => e.severity == Severity.error)
+        .toList();
   }
 
   /// Tells the context that [targetRelative] changed on disk and
@@ -139,22 +143,22 @@ class PreChecker {
   PreChecker(this._resolved);
 
   final ResolvedTarget _resolved;
-  final _baselineErrors = <String, List<AnalysisError>?>{};
+  final _baselineErrors = <String, List<Diagnostic>?>{};
 
   /// Total time spent in [check] calls and how many mutants were
   /// checked, for cost reporting.
   int totalCheckMs = 0;
   int checkedCount = 0;
 
-  Future<List<AnalysisError>?> _baseline(String file) async {
+  Future<List<Diagnostic>?> _baseline(String file) async {
     if (!_baselineErrors.containsKey(file)) {
       _baselineErrors[file] = await _resolved.errorsOf(file);
     }
     return _baselineErrors[file];
   }
 
-  static List<String> _signatures(List<AnalysisError> errors) =>
-      errors.map(errorSignature).toList();
+  static List<String> _signatures(List<Diagnostic> diagnostics) =>
+      diagnostics.map(errorSignature).toList();
 
   /// Returns the first new error's message when [mutant] does not
   /// compile, or null when it compiles (or when the check is not
