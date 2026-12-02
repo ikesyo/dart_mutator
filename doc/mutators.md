@@ -32,6 +32,15 @@ is a `dynamic` receiver:
 Generated files (`*.g.dart`, `*.freezed.dart`, `*.gr.dart`, `*.mocks.dart`,
 `*.gen.dart`) are skipped. Mutants outside any function/method are skipped.
 
+A mutant's id starts with a scope path naming *every* enclosing
+declaration from the outside in — the file, then type
+declarations (class, mixin, enum, extension, extension type) and
+functions — so same-named methods of two different extension
+types, or same-named local functions in different outer
+functions, never share an id (and with it a verdict-cache or
+accept-list entry). For the common shapes this is exactly
+`file::Type::method` or `file::function`.
+
 ### Removal and return-value mutators (v0.8.0)
 
 Coarse, structural mutators:
@@ -59,26 +68,39 @@ Coarse, structural mutators:
 - `ReturnValue` (resolved generation only): replaces the
   expression of `return <expr>;` with a constant the enclosing
   function's *declared* return type admits — `null` (only when
-  the type admits null for every instantiation: a bare type
-  parameter never qualifies, since a nullable bound does not
-  make null assignable to e.g. `T = int`; `T?` does), `0`
+  the literal null is *assignable* to the type: its own `?`
+  suffix, or `dynamic`. A bare type parameter never qualifies,
+  since a nullable bound does not make null assignable to e.g.
+  `T = int`; `T?` does. An extension type over a nullable
+  representation does not qualify either — its *values* can
+  wrap null, but null is not assignable to it), `0`
   (int/double/num), `''` (String), `true` and `false` (bool),
   `[]` (List/Iterable) or `{}` (Set/Map) — one mutant per
   (return site, constant). Async functions are unwrapped to
   their future's value type. A constant the expression already
-  is, is skipped — by literal *value*, not spelling, so
-  `return "";` gets no `''` mutant and `return 0.0;` no `0`
-  mutant; returns of a boolean literal are skipped (the
-  `BooleanLiteral` mutator already flips those); returns
-  belonging to closures or constructors are out of scope. The
-  pre-run compile check remains the safety net for any proposal
-  that does not compile.
+  is, is skipped, but the check is deliberately narrow: strings
+  compare by value, so `return "";` gets no `''` mutant; a
+  numeric literal suppresses the `0` mutant only when the kinds
+  agree, or when a double literal meets a declared return type
+  of exactly `double` (in a `num` function `return 0.0;` ->
+  `return 0;` is observable — `f() is int` flips — and the
+  mutant is emitted); an empty collection literal suppresses
+  the `[]` / `{}` mutant only when it is non-const and carries
+  no explicit type arguments (`return const <int>[];` is
+  unmodifiable and typed, the bare `[]` is neither). Returns of
+  a boolean literal are skipped (the `BooleanLiteral` mutator
+  already flips those); returns belonging to closures or
+  constructors are out of scope. The pre-run compile check
+  remains the safety net for any proposal that does not compile.
 
 Generation deduplicates byte-identical edits (same span, same
 replacement) across mutators: `return x ?? 0;` yields the same
 program from `ReturnValue` -> `0` and from `NullCoalesce`
 keep-right, and one edit is one mutant — the first proposer's
-id is kept, along with any equivalence proof.
+mutant and id are kept, and the routing metadata of every
+proposer is merged into it: a type-changing restriction or an
+equivalence proof contributed by any proposer applies to the
+edit as a whole and is never dropped with the duplicate.
 
 Removal survivors get a second listing in the text reporter, a
 "Possibly unnecessary code" section: code the whole suite passes
@@ -143,23 +165,33 @@ Two proof subtleties:
   the proof recurses into the representation type (with the
   use's type arguments substituted) — including through a type
   parameter's bound (`T extends E`).
-- A `NullCoalesce` operand replacement whose kept operand's
-  static type is not proven identical to the whole expression's
-  is not just unproven — it is also *routed differently*: only
-  the classic path judges it (see the eligibility table). An
-  integer literal on the right that the `??` itself coerced to
-  double (because the left operand is double) counts as
-  type-changing too: its static type reads `double` inside the
-  `??`, but standalone — in the classic mutant or a schemata
-  branch — it is an `int` again. The
-  schemata conditional is typed by its combined branches, so
-  member dispatch on its result can differ from the classic
-  mutant's; and a weak probe compares values inside the
-  original program, where the swap is not faithfully
-  observable. Mutants that do stay probe-eligible are protected
-  by the probe's infection test, which counts a runtime-type
-  difference as infection (`1 == 1.0` is not observational
-  equality — a test may assert `is int`).
+- A `NullCoalesce` operand replacement whose kept operand may
+  not keep its type as a standalone replacement is not just
+  unproven — it is also *routed differently*: only the classic
+  path judges it (see the eligibility table). Three shapes
+  count as type-changing. (1) The kept operand's static type is
+  not proven identical to the whole expression's. (2) The kept
+  operand is — under any parentheses — a collection literal or
+  a function literal: those take their type from context, and
+  inside the `??` the context is the combined type
+  (`(xs ?? []).runtimeType` is `List<int>` for a `List<int>?`),
+  while standalone the same literal re-infers, or infers
+  nothing (`[]` alone is `List<dynamic>`); comparing static
+  types inside the original AST cannot prove such a literal
+  keeps its type after the swap. (3) An integer literal the
+  `??` itself coerced to double (because the other operand is
+  double), parenthesised or not: its static type reads `double`
+  inside the `??`, but standalone — in the classic mutant or a
+  schemata branch — it is an `int` again. The schemata
+  conditional is typed by its combined branches, so member
+  dispatch on its result can differ from the classic mutant's;
+  and a weak probe compares values inside the original program,
+  where the swap is not faithfully observable. Mutants that do
+  stay probe-eligible are protected by the probe's infection
+  test, which counts a runtime-type difference as infection
+  (`1 == 1.0` is not observational equality — a test may assert
+  `is int`) and, for doubles, a sign difference (`-0.0 == 0.0`,
+  but `isNegative` can tell them apart).
 
 Nothing else is skipped. Heuristic equivalences (for example
 `return await e` outside a `try`) are treated as normal mutants,
@@ -169,6 +201,17 @@ mutants are also kept out of coverage collection: probing one
 would evaluate its replacement (running getters an extra time)
 and write its id into the coverage cache for a mutant that is
 never judged.
+
+One blind spot of weak probing is documented rather than fixed:
+the probe compares the original and mutated values by `==`,
+runtime type, and (for doubles) sign. Two *distinct objects*
+that compare equal — same value, same runtime type — are
+indistinguishable to it, so when a caller observes the
+difference through identity (`identical()`, identity-keyed
+maps, object identity in a collection), a mutant the classic
+path would kill can be decided `Survived` by weak mode. Treat
+weak verdicts on sites whose values flow into identity-sensitive
+code with suspicion and confirm them with a classic run.
 
 ### Per-mode eligibility
 
@@ -200,6 +243,16 @@ fails or the package config is missing, generation falls back to the
 syntactic AST, the run logs that clearly, typed mutators do not fire,
 and there is no pre-run check. Syntactic mutant IDs are identical
 under both paths (same scope/AST-path scheme), so caches stay valid.
+
+Cached verdicts carry a judging-semantics version
+(`ResultCache.judgingSemanticsVersion`): a verdict is only
+meaningful under the rules that produced it — mode eligibility,
+the probe's infection comparison, the equivalence proofs — and
+mutant ids do not change when those rules do. Whenever judging
+semantics change, the version is bumped, and a cache written
+under a different (or no) version has its verdicts discarded on
+load (the run logs the discard) instead of silently reusing
+verdicts the current rules would not have produced.
 
 Before any test run, each mutant to be executed is **pre-checked**:
 the mutated file is written in place, the file is re-resolved

@@ -45,6 +45,54 @@ Soundness fixes to the 0.8.0 mutator expansion, from review:
   evaluated during collection and their ids written into the
   coverage cache).
 
+Further soundness fixes from the re-review of the above:
+
+- Fixed: **verdict caches now carry a judging-semantics
+  version**. Verdicts recorded under older judging rules (for
+  example a weak `Survived` from before the operand-swap fixes)
+  were reused after an upgrade because mutant ids do not change
+  when the rules do. A cache written under a different (or no)
+  judging version now has its verdicts discarded on load, with
+  the discard logged.
+- Fixed: **type-changing `??` detection is general**. It now
+  also flags operands whose type comes from context — a
+  collection or function literal kept by a `??` swap (inside
+  the expression `xs ?? []` the `[]` is a `List<int>`; standalone
+  it re-infers) — and looks through parentheses, so
+  `(1.0 ?? (2))` is routed to the classic path like
+  `(1.0 ?? 2)`.
+- Fixed: the **weak probe** counts a signed-zero difference as
+  infection: `-0.0 == 0.0` with the same runtime type, but
+  `pick(-0.0, 0.0)` is observably different from
+  `pick(null, 0.0)` to an `isNegative` assertion. (The remaining
+  blind spot — equal-but-distinct objects observed through
+  identity — is documented as a known limitation of weak mode.)
+- Fixed: **`ReturnValue` no-op suppression is narrower**. A
+  double literal in a `num` function (`return 0.0;`) now gets
+  its `0` mutant (the swap flips `f() is int`), and
+  `return const <int>[];` gets its `[]` mutant (constness and
+  typing are observable); only same-kind numeric literals, a
+  double literal under an exactly-`double` return type, and
+  plain untyped non-const empty collections are still
+  suppressed.
+- Fixed: **generation dedup merges routing metadata**. When
+  two mutators propose the identical edit, the kept mutant (the
+  first proposer's, with its id) now also keeps a
+  `typeChangingOperand` restriction or equivalence proof from
+  any proposer, instead of dropping the restriction with the
+  duplicate.
+- Fixed: **`ReturnValue`** no longer proposes `null` for an
+  extension type over a nullable representation
+  (`extension type E(int? v)`): its values can wrap null, but
+  the literal `null` is not assignable to `E`. The proposal now
+  follows the declared type's own nullability (`E?` and `int?`
+  still qualify).
+- Fixed: **mutant id scopes name the full declaration chain** —
+  extension and extension type declarations and outer functions
+  are now included, so same-named methods of two extension
+  types (or same-named local functions in different outer
+  functions) no longer produce colliding ids.
+
 ## 0.8.0 (2026-12-02)
 
 Mutator expansion: removal and return-value mutators,
