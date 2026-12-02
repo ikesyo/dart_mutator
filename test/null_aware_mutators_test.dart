@@ -19,6 +19,8 @@ class Box {
   }
 
   int get doubled => value * 2;
+
+  int compute() => value * 3;
 }
 
 int? maybeInt(bool b) => b ? 7 : null;
@@ -51,6 +53,10 @@ int awareIndexNonNull(List<int> xs) {
 int coalesceNonNull(Box box) {
   return box.value ?? 3;
 }
+
+int coalesceCall(Box box) => box.compute() ?? 3;
+
+double coalesceConditional(bool flag) => 1.0 ?? (flag ? 2 : 3);
 
 int coalesceNullable(bool b) {
   return maybeInt(b) ?? -1;
@@ -339,7 +345,52 @@ int Function() coalesceClosure(int Function()? c) => c ?? () => 1;
       expect(weakEligible(keepRight), isFalse);
       final keepLeft = mutants.singleWhere((m) => m.replacement == '1.0');
       expect(keepLeft.equivalentReason, isNotNull);
-      expect(keepLeft.typeChangingOperand, isFalse);
+      // The whitelist flags the literal anyway: a numeric
+      // literal is not a context-independent operand shape, so
+      // it is never schemata/weak-eligible. The flag is moot
+      // here — an equivalence-proven mutant is Ignored before
+      // any mode routing happens.
+      expect(keepLeft.typeChangingOperand, isTrue);
+    });
+
+    test('a conditional operand counts as type-changing: its '
+        'branches inherit the ?? context one level down', () {
+      // In `(1.0 ?? (flag ? 2 : 3))` the conditional's static
+      // type inside the ?? is double — inherited from the other
+      // operand — so it reads identical to the whole
+      // expression's, yet standalone the same conditional is
+      // int-typed again. Enumerating dangerous shapes cannot
+      // keep up with contextual typing; the whitelist keeps
+      // only intrinsically-typed operands eligible, and a
+      // ConditionalExpression is not one.
+      final mutants = byKind('coalesceConditional', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight = mutants
+          .singleWhere((m) => m.replacement == '(flag ? 2 : 3)');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
+    });
+
+    test('identifier, property and invocation operands with '
+        'the whole type stay eligible', () {
+      // The kept shapes whose type is intrinsic — fixed by the
+      // declaration they denote: `b` (a SimpleIdentifier, in
+      // 'a kept operand with the whole type stays eligible'
+      // above), `box.value` (a PrefixedIdentifier) and
+      // `box.compute()` (a MethodInvocation).
+      final propLeft = byKind('coalesceNonNull', 'NullCoalesce')
+          .singleWhere((m) => m.replacement == 'box.value');
+      expect(propLeft.typeChangingOperand, isFalse);
+      expect(schemataEligible(propLeft), isTrue);
+      expect(weakEligible(propLeft), isTrue);
+      final callLeft = byKind('coalesceCall', 'NullCoalesce')
+          .singleWhere((m) => m.replacement == 'box.compute()');
+      expect(callLeft.typeChangingOperand, isFalse);
+      expect(schemataEligible(callLeft), isTrue,
+          reason: 'an invocation operand is intrinsically typed; '
+              'weak probing stays off for it only because a call '
+              'is not a side-effect-free probe operand');
     });
 
     test('a parenthesised coerced integer literal still counts '

@@ -261,6 +261,8 @@ void runPlain(B b) {
       await write('pubspec.yaml', 'name: removal_fixture\n'
           'environment:\n  sdk: ^3.11.0\n');
       const libSource = '''
+import 'dart:async';
+
 int compute() => 1;
 bool flag() => true;
 
@@ -355,6 +357,14 @@ T? retGenericNullable<T>(T v) {
   return v;
 }
 
+FutureOr<int>? retFutureOrNullable() {
+  return compute();
+}
+
+FutureOr<int> retFutureOrPlain() {
+  return compute();
+}
+
 extension type ExtNullableRep(int? v) {}
 
 ExtNullableRep retExtNullable(ExtNullableRep x) {
@@ -440,6 +450,18 @@ class Service {
       // Written with a suffix, null is assignable again; int?
       // (retNullableInt, above) likewise keeps its null mutant.
       expect(replacementsFor('retExtNullableSuffix'), ['null']);
+    });
+
+    test('a nullable FutureOr admits null through its own '
+        'suffix; a bare FutureOr only through its argument', () {
+      // `FutureOr<int>?` is nullable as written: its own suffix
+      // is checked before the FutureOr unwrapping, so the null
+      // mutant is emitted (an earlier version recursed into
+      // int first and missed it). A bare `FutureOr<int>`
+      // unwraps to int, which admits no null — and no other
+      // constant is proposed for a FutureOr return either.
+      expect(replacementsFor('retFutureOrNullable'), ['null']);
+      expect(replacementsFor('retFutureOrPlain'), isEmpty);
     });
 
     test('a literal with the constant\'s value is a no-op even '

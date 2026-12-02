@@ -49,6 +49,8 @@ int coalesceNonNull(Box box) => box.value ?? 3;
 int bangNonNull(Box box) => box.value!;
 
 int useMaybe(bool b) => maybeInt(b) ?? -1;
+
+int coalesceIds(int? a, int b) => a ?? b;
 ''');
       await write('test/nulls_test.dart', '''
 import 'package:equivalence_fixture/nulls.dart';
@@ -65,6 +67,10 @@ void main() {
   test('useMaybe falls back only on null', () {
     expect(useMaybe(true), 7);
     expect(useMaybe(false), -1);
+  });
+  test('coalesceIds falls back only on null', () {
+    expect(coalesceIds(4, 9), 4);
+    expect(coalesceIds(null, 9), 9);
   });
 }
 ''');
@@ -167,7 +173,12 @@ void main() {
       // evaluated its replacement — running the `value` getter an
       // extra time — and written its id into the coverage cache,
       // for a mutant that is never judged. It must be filtered
-      // out before the probe set is built.
+      // out before the probe set is built. Collection is not
+      // vacuous here: coalesceIds' keep-right mutant (an
+      // identifier kept for an identical type) stays
+      // probe-eligible and is collected. (The fixture's other
+      // ?? keep-right, the literal `3`, is type-changing under
+      // the operand whitelist and no longer probed.)
       final cache = await ResultCache.load(dir.path);
       expect(cache.coverage, isNotEmpty,
           reason: 'collection did run for the other probed mutants');

@@ -5,8 +5,11 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 /// Runner-level tests for `NullCoalesce` operand replacements
-/// whose kept operand's static type differs from the whole
-/// expression's: schemata and weak probing observe values through
+/// that are not proven type-preserving (the kept operand's
+/// static type differs from the whole expression's, or the
+/// operand is not an intrinsically-typed shape — a literal, a
+/// conditional, any composite whose type contextual typing can
+/// rewrite): schemata and weak probing observe values through
 /// the original expression's static type, so these mutants are
 /// judged by the classic path in every mode — a schemata
 /// conditional or a probe comparison would otherwise produce
@@ -51,6 +54,8 @@ bool check() => (1.0 ?? 2).ok;
 
 bool checkParen() => (1.0 ?? (2)).ok;
 
+bool checkConditional(bool flag) => (1.0 ?? (flag ? 2 : 3)).ok;
+
 num pick(num? a, num b) => a ?? b;
 ''');
       await write('test/dispatch_test.dart', '''
@@ -63,6 +68,10 @@ void main() {
   });
   test('checkParen is true', () {
     expect(checkParen(), isTrue);
+  });
+  test('checkConditional is true', () {
+    expect(checkConditional(true), isTrue);
+    expect(checkConditional(false), isTrue);
   });
   test('pick keeps the left operand\\'s runtime type', () {
     expect(pick(1, 1.0), isA<int>());
@@ -127,6 +136,28 @@ void main() {
               'keep-right either');
       expect(parenKeepRight.origin, 'classic');
       expect(parenKeepRight.reused, isFalse);
+      // The conditional form routes the same way: the kept
+      // conditional's branches inherit the double context from
+      // the ?? one level down, so static-type identity inside
+      // the original AST proves nothing about the standalone
+      // replacement — the whitelist keeps only
+      // intrinsically-typed operands eligible, and a
+      // ConditionalExpression is not one. Classic judges it
+      // Survived (standalone, the conditional is int-typed and
+      // dispatches through the int extension); a schemata
+      // conditional would combine it with the double branch,
+      // dispatch through num, and false-kill it.
+      expect(
+          coalesce(classic, 'checkConditional', '(flag ? 2 : 3)')
+              .status,
+          MutantStatus.survived);
+      final condKeepRight =
+          coalesce(schemata, 'checkConditional', '(flag ? 2 : 3)');
+      expect(condKeepRight.status, MutantStatus.survived,
+          reason: 'schemata must not false-kill the conditional '
+              'keep-right either');
+      expect(condKeepRight.origin, 'classic');
+      expect(condKeepRight.reused, isFalse);
       final classicById = {
         for (final r in classic.results) r.mutant.id: r.status
       };
