@@ -121,6 +121,31 @@ bool parenCoercedTag() => (1.0 ?? (2)).ok;
 List<int> coalesceEmptyList(List<int>? xs) => xs ?? [];
 
 int Function() coalesceClosure(int Function()? c) => c ?? () => 1;
+
+List<T> genericList<T>(T x) => [x];
+
+List<num> coalesceGenericCall(List<num>? xs) => xs ?? genericList(1);
+
+List<num> coalesceGenericCallExplicit(List<num>? xs) =>
+    xs ?? genericList<num>(1);
+
+List<num> coalesceGenericLeft(List<num> fallback) =>
+    genericList(1) ?? fallback;
+
+class GenericBox {
+  List<T> make<T>(T x) => [x];
+}
+
+List<num> coalesceGenericMethod(List<num>? xs) =>
+    xs ?? GenericBox().make(1);
+
+List<T> Function<T>(T) coalesceGenericTearOff(
+        List<T> Function<T>(T)? f) =>
+    f ?? genericList;
+
+List<T> Function<T>(T) coalesceGenericMethodTearOff(
+        List<T> Function<T>(T)? f) =>
+    f ?? GenericBox().make;
 ''';
 
   late List<Mutant> resolved;
@@ -434,6 +459,81 @@ int Function() coalesceClosure(int Function()? c) => c ?? () => 1;
       expect(keepRight.typeChangingOperand, isTrue);
       expect(schemataEligible(keepRight), isFalse);
       expect(weakEligible(keepRight), isFalse);
+    });
+
+    test('a generic invocation whose type arguments are inferred '
+        'from the ?? counts as type-changing', () {
+      // `xs ?? genericList(1)` with xs a List<num>?: inside the
+      // ?? the fallback infers T = num from the left operand, so
+      // its static type reads identical to the whole
+      // expression's — yet the standalone replacement
+      // `genericList(1)` infers T = int from its argument, and
+      // member lookup on the result dispatches differently.
+      // Inference, not the expression's shape, is the channel.
+      final mutants = byKind('coalesceGenericCall', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight =
+          mutants.singleWhere((m) => m.replacement == 'genericList(1)');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
+
+      // The same channel on the left: keep-left keeps an
+      // invocation whose inference the ?? combination fed.
+      final leftMutants = byKind('coalesceGenericLeft', 'NullCoalesce');
+      final keepLeft = leftMutants
+          .singleWhere((m) => m.replacement == 'genericList(1)');
+      expect(keepLeft.typeChangingOperand, isTrue);
+
+      // A generic *method* invocation infers the same way.
+      final methodMutants =
+          byKind('coalesceGenericMethod', 'NullCoalesce');
+      final methodKeepRight = methodMutants
+          .singleWhere((m) => m.replacement == 'GenericBox().make(1)');
+      expect(methodKeepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(methodKeepRight), isFalse);
+      expect(weakEligible(methodKeepRight), isFalse);
+    });
+
+    test('a generic invocation with spelled type arguments stays '
+        'eligible', () {
+      // `genericList<num>(1)` fixes the instantiation in the
+      // source: nothing is inferred, from the ?? or anywhere
+      // else, so the operand's type is intrinsic after all.
+      final mutants =
+          byKind('coalesceGenericCallExplicit', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight = mutants.singleWhere(
+          (m) => m.replacement == 'genericList<num>(1)');
+      expect(keepRight.typeChangingOperand, isFalse);
+      expect(schemataEligible(keepRight), isTrue);
+    });
+
+    test('a generic function or method tear-off counts as '
+        'type-changing', () {
+      // A tear-off of a generic function is instantiated by the
+      // context it is used in: inside the ?? the combined type
+      // is that context, standalone it is not, so the static
+      // type the identifier has inside the expression (here the
+      // generic function type itself, identical to the whole
+      // expression's) proves nothing about the replacement.
+      final mutants = byKind('coalesceGenericTearOff', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight =
+          mutants.singleWhere((m) => m.replacement == 'genericList');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
+
+      // The same for a generic method tear-off reached through
+      // a property access.
+      final methodMutants =
+          byKind('coalesceGenericMethodTearOff', 'NullCoalesce');
+      final methodKeepRight = methodMutants
+          .singleWhere((m) => m.replacement == 'GenericBox().make');
+      expect(methodKeepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(methodKeepRight), isFalse);
+      expect(weakEligible(methodKeepRight), isFalse);
     });
 
     test('syntactic generation proves no type identity either', () {

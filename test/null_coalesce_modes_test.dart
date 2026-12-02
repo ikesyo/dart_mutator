@@ -6,10 +6,12 @@ import 'package:test/test.dart';
 
 /// Runner-level tests for `NullCoalesce` operand replacements
 /// that are not proven type-preserving (the kept operand's
-/// static type differs from the whole expression's, or the
-/// operand is not an intrinsically-typed shape — a literal, a
+/// static type differs from the whole expression's, the operand
+/// is not an intrinsically-typed shape — a literal, a
 /// conditional, any composite whose type contextual typing can
-/// rewrite): schemata and weak probing observe values through
+/// rewrite — or its generic instantiation was inferred, as a
+/// generic invocation's type arguments can be): schemata and
+/// weak probing observe values through
 /// the original expression's static type, so these mutants are
 /// judged by the classic path in every mode — a schemata
 /// conditional or a probe comparison would otherwise produce
@@ -56,6 +58,18 @@ bool checkParen() => (1.0 ?? (2)).ok;
 
 bool checkConditional(bool flag) => (1.0 ?? (flag ? 2 : 3)).ok;
 
+List<T> oneList<T>(T x) => [x];
+
+extension ListNumOk on List<num> {
+  bool get ok => length == 1 && first == 9;
+}
+
+extension ListIntOk on List<int> {
+  bool get ok => true;
+}
+
+bool checkGeneric(List<num>? xs) => (xs ?? oneList(1)).ok;
+
 num pick(num? a, num b) => a ?? b;
 ''');
       await write('test/dispatch_test.dart', '''
@@ -72,6 +86,9 @@ void main() {
   test('checkConditional is true', () {
     expect(checkConditional(true), isTrue);
     expect(checkConditional(false), isTrue);
+  });
+  test('checkGeneric is true', () {
+    expect(checkGeneric([9]), isTrue);
   });
   test('pick keeps the left operand\\'s runtime type', () {
     expect(pick(1, 1.0), isA<int>());
@@ -158,6 +175,28 @@ void main() {
               'keep-right either');
       expect(condKeepRight.origin, 'classic');
       expect(condKeepRight.reused, isFalse);
+      // The generic-invocation form routes the same way: inside
+      // `(xs ?? oneList(1))` the fallback infers T = num from
+      // the left operand, so its static type reads identical to
+      // the whole expression's — but the classic keep-right
+      // replacement `(oneList(1)).ok` infers T = int from the
+      // argument and dispatches .ok through the List<int>
+      // extension (constant true: the mutant survives). A
+      // schemata conditional would keep the List<num> typing
+      // for the mutant branch and dispatch through the
+      // List<num> extension, whose answer depends on the value
+      // ([9], not [1]) — a kill that does not exist.
+      expect(coalesce(classic, 'checkGeneric', 'oneList(1)').status,
+          MutantStatus.survived);
+      final genericKeepRight =
+          coalesce(schemata, 'checkGeneric', 'oneList(1)');
+      expect(genericKeepRight.status, MutantStatus.survived,
+          reason: 'schemata must not false-kill the generic '
+              'keep-right either');
+      expect(genericKeepRight.origin, 'classic',
+          reason: 'a generic invocation with inferred type '
+              'arguments is classic-only');
+      expect(genericKeepRight.reused, isFalse);
       final classicById = {
         for (final r in classic.results) r.mutant.id: r.status
       };
