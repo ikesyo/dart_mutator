@@ -150,16 +150,19 @@ String instrumentWithSchemata(
 /// a prefixed `dart:io` import and the probe helper. The helper
 /// returns the original value; when the original and mutated values
 /// differ it records the site as infected, and every call records
-/// the site as reached. "Differ" means `!=` *or a different runtime
-/// type*: `1 == 1.0` holds for int/double, yet the two are
-/// observably different values (a test may assert `is int`), so
-/// value equality alone would let a killable mutant look
-/// uninfected. A runtime-type difference can only over-report
-/// infection — the mutant then runs classically — never hide it.
-/// Each (kind, site) pair is written at most once per process
-/// (in-memory set), as `R<site>` / `I<site>` lines appended
-/// synchronously to the file named by the
-/// [probeFileEnvVar] environment variable.
+/// the site as reached. "Differ" is `$dartMutatorValuesDiffer`:
+/// `!=`, *or a different runtime type* (`1 == 1.0` holds for
+/// int/double, yet the two are observably different values — a
+/// test may assert `is int`), *or, for doubles, a different sign*:
+/// `-0.0 == 0.0` with the same runtime type, but `isNegative`,
+/// `1 / x` and `toString` tell the two apart, so plain equality
+/// would let a killable mutant look uninfected. (NaN needs no
+/// case of its own: it is `!=` to everything, including itself.)
+/// Each of these can only over-report infection — the mutant then
+/// runs classically — never hide it. Each (kind, site) pair is
+/// written at most once per process (in-memory set), as
+/// `R<site>` / `I<site>` lines appended synchronously to the file
+/// named by the [probeFileEnvVar] environment variable.
 ///
 /// The mutated parameter is typed `Object?`, not `T`: a mutant whose
 /// mutated expression has a *different* static type than the
@@ -177,12 +180,18 @@ final \$dartMutatorProbeSeen = <String>{};
 final String \$dartMutatorProbePath =
     $probeIoPrefix.Platform.environment['$probeFileEnvVar'] ?? '';
 
+bool \$dartMutatorValuesDiffer(Object? a, Object? b) {
+  if (a != b) return true;
+  if (a.runtimeType != b.runtimeType) return true;
+  if (a is double && b is double) return a.isNegative != b.isNegative;
+  return false;
+}
+
 T $probeFunction<T>(int site, T original, Object? mutated) {
   if (\$dartMutatorProbePath.isNotEmpty) {
-    final kind = original == mutated &&
-            original.runtimeType == mutated.runtimeType
-        ? 'R\$site'
-        : 'I\$site';
+    final kind = \$dartMutatorValuesDiffer(original, mutated)
+        ? 'I\$site'
+        : 'R\$site';
     if (\$dartMutatorProbeSeen.add(kind)) {
       $probeIoPrefix.File(\$dartMutatorProbePath).writeAsStringSync(
           '\$kind\\n',

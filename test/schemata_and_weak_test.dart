@@ -221,9 +221,19 @@ void main() {
       // observably different (a test may assert `is int`): plain
       // == would record no infection and weak mode would call a
       // killable mutant Survived.
-      expect(probeSupportCode, contains('original == mutated'));
+      expect(probeSupportCode, contains('if (a != b) return true;'));
       expect(probeSupportCode,
-          contains('original.runtimeType == mutated.runtimeType'));
+          contains('a.runtimeType != b.runtimeType'));
+    });
+
+    test('the probe counts a signed-zero difference as infection',
+        () {
+      // `-0.0 == 0.0` and both are doubles, yet a test can tell
+      // them apart (isNegative, 1 / x, toString): without the
+      // sign check the probe records reach without infection and
+      // weak mode calls a killable mutant Survived.
+      expect(probeSupportCode,
+          contains('a.isNegative != b.isNegative'));
     });
 
     test('parseProbeOutput splits reached and infected', () {
