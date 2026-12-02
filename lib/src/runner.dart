@@ -560,7 +560,7 @@ Future<RunSummary> _run(
   required List<MutatorPlugin> plugins,
   required void Function(String message)? log,
 }) async {
-  final cache = await ResultCache.load(targetDir);
+  final cache = await ResultCache.load(targetDir, log: log);
   // Accept list (batch 10): loaded once per run; applied as a
   // report-time overlay after all verdicts are in (see below).
   final ledger = await AcceptLedger.load(targetDir);

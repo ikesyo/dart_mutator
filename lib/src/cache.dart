@@ -133,6 +133,21 @@ class ResultCache {
   /// of everything it computed.
   static const defaultCheckpointInterval = Duration(seconds: 2);
 
+  /// The judging-semantics version: stamped into every saved cache
+  /// and required on load. A cached verdict is only meaningful
+  /// under the rules that produced it — which mutants each mode
+  /// may judge (mode eligibility), how the weak probe compares
+  /// values, how equivalence is proven — and mutant ids do not
+  /// change when those rules do, so without this stamp a verdict
+  /// recorded under older rules would be silently reused under
+  /// newer ones. Any change to judging semantics MUST bump this
+  /// constant; caches written under a different (or no) version
+  /// have their verdicts discarded on load. This is deliberately
+  /// separate from the cache *format* version (the 'version'
+  /// field): a format-compatible cache can still hold verdicts
+  /// the current rules would not have produced.
+  static const judgingSemanticsVersion = 1;
+
   final File file;
 
   /// Minimum wall time between [checkpoint] saves.
@@ -153,17 +168,32 @@ class ResultCache {
   static String coverageKey(String libFile, String testFile) =>
       '$libFile|$testFile';
 
-  static Future<ResultCache> load(String targetDir) async {
+  static Future<ResultCache> load(String targetDir,
+      {void Function(String message)? log}) async {
     final cache = ResultCache(File('$targetDir/.dart_mutator/cache.json'));
     if (await cache.file.exists()) {
       try {
         final decoded = jsonDecode(await cache.file.readAsString());
         if (decoded is Map<String, dynamic> && decoded['entries'] is Map) {
-          (decoded['entries'] as Map).forEach((k, v) {
-            if (k is String && v is Map<String, dynamic>) {
-              cache.entries[k] = CacheEntry.fromJson(v);
-            }
-          });
+          // Verdicts recorded under different judging semantics
+          // are not reusable (see [judgingSemanticsVersion]): the
+          // stored entries are dropped, and the run re-executes
+          // everything. Coverage reach data is not a verdict — it
+          // records which cases reach which mutant in the
+          // *original* program — so it survives the discard.
+          if (decoded['judgingVersion'] == judgingSemanticsVersion) {
+            (decoded['entries'] as Map).forEach((k, v) {
+              if (k is String && v is Map<String, dynamic>) {
+                cache.entries[k] = CacheEntry.fromJson(v);
+              }
+            });
+          } else {
+            log?.call('verdict cache discarded: it was written '
+                'under different judging semantics (cache judging '
+                'version ${decoded['judgingVersion']}, current '
+                '$judgingSemanticsVersion); stored verdicts are '
+                'ignored and mutants will be re-executed');
+          }
           final cov = decoded['coverage'];
           if (cov is Map) {
             cov.forEach((k, v) {
@@ -263,6 +293,7 @@ class ResultCache {
     await file.parent.create(recursive: true);
     final data = {
       'version': 3,
+      'judgingVersion': judgingSemanticsVersion,
       'entries': {
         for (final e in entries.entries) e.key: e.value.toJson(),
       },

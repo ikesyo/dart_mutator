@@ -54,6 +54,73 @@ void main() {
       expect(reloaded.entries[mutant.id]!.status, MutantStatus.survived);
     });
 
+    test('a cache written without a judging version loads as '
+        'empty, and the discard is logged', () async {
+      // Caches saved before judging semantics were versioned have
+      // no 'judgingVersion' field: their verdicts may have been
+      // produced under rules the current code no longer applies
+      // (e.g. a weak Survived recorded before the operand-swap
+      // routing fixes), and the mutant ids are unchanged, so the
+      // entries must not be reused.
+      await cacheFile.parent.create(recursive: true);
+      await cacheFile.writeAsString(jsonEncode({
+        'version': 3,
+        'entries': {
+          'lib/a.dart::f|path|ArithmeticOperator|+->-': {
+            'status': 'Survived',
+            'functionHash': 'fh',
+            'testsHash': 'th',
+            'killedBy': <String>[],
+            'coveredBy': ['test/a_test.dart'],
+            'complete': false,
+            'origin': 'weak',
+          },
+        },
+      }));
+      final messages = <String>[];
+      final reloaded =
+          await ResultCache.load(dir.path, log: messages.add);
+      expect(reloaded.entries, isEmpty);
+      expect(messages.join('\n'), contains('verdict cache discarded'));
+    });
+
+    test('a cache written under an old judging version loads as '
+        'empty', () async {
+      await cacheFile.parent.create(recursive: true);
+      await cacheFile.writeAsString(jsonEncode({
+        'version': 3,
+        'judgingVersion': ResultCache.judgingSemanticsVersion - 1,
+        'entries': {
+          'lib/a.dart::f|path|ArithmeticOperator|+->-': {
+            'status': 'Killed',
+            'functionHash': 'fh',
+            'testsHash': 'th',
+            'killedBy': ['test/a_test.dart'],
+            'coveredBy': ['test/a_test.dart'],
+            'complete': false,
+            'origin': 'classic',
+          },
+        },
+      }));
+      final reloaded = await ResultCache.load(dir.path);
+      expect(reloaded.entries, isEmpty);
+    });
+
+    test('save stamps the current judging version and the '
+        'verdicts reload', () async {
+      final cache = ResultCache(cacheFile);
+      final mutant =
+          generateMutants('lib/a.dart', 'int f(int a) => a + 1;\n').first;
+      cache.store(mutant, MutantStatus.killed, 'h');
+      await cache.save();
+      final decoded = jsonDecode(await cacheFile.readAsString())
+          as Map<String, dynamic>;
+      expect(decoded['judgingVersion'],
+          ResultCache.judgingSemanticsVersion);
+      final reloaded = await ResultCache.load(dir.path);
+      expect(reloaded.entries[mutant.id]!.status, MutantStatus.killed);
+    });
+
     test('save is atomic: valid JSON, no temp file left', () async {
       final cache = ResultCache(cacheFile);
       final mutant =

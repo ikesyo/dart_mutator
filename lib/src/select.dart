@@ -202,7 +202,7 @@ Future<SelectTestsResult> selectTests(
     }
   }
   if (!usedRunData) {
-    final cache = await ResultCache.load(targetDir);
+    final cache = await ResultCache.load(targetDir, log: log);
     for (final entry in cache.entries.entries) {
       final scopePath = entry.key.split('|').first;
       final file = scopePath.split('::').first;
