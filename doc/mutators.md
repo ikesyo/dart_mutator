@@ -49,19 +49,36 @@ Coarse, structural mutators:
   leading `..`. A cascade evaluates to its target whatever its
   sections return, so dropping a section keeps the expression's
   type and shape — the Dart analogue of dropping a call.
-  Assignment sections (`..value = 5`) are not removed.
+  Assignment sections (`..value = 5`) are not removed. The
+  first section of a null-shorting cascade (`x?..a()..b()`) is
+  not removed either: its `?..` guards *every* section, so
+  deleting it would drop the guard for the rest. Each section
+  removal is keyed by the section's own AST path, so repeated
+  identical sections (`..step()..reset()..step()`) get distinct
+  mutant ids.
 - `ReturnValue` (resolved generation only): replaces the
   expression of `return <expr>;` with a constant the enclosing
   function's *declared* return type admits — `null` (only when
-  the type admits null), `0` (int/double/num), `''` (String),
-  `true` and `false` (bool), `[]` (List/Iterable) or `{}`
-  (Set/Map) — one mutant per (return site, constant). Async
-  functions are unwrapped to their future's value type. A
-  constant the expression already is, is skipped; returns of a
-  boolean literal are skipped (the `BooleanLiteral` mutator
-  already flips those); returns belonging to closures or
-  constructors are out of scope. The pre-run compile check
-  remains the safety net for any proposal that does not compile.
+  the type admits null for every instantiation: a bare type
+  parameter never qualifies, since a nullable bound does not
+  make null assignable to e.g. `T = int`; `T?` does), `0`
+  (int/double/num), `''` (String), `true` and `false` (bool),
+  `[]` (List/Iterable) or `{}` (Set/Map) — one mutant per
+  (return site, constant). Async functions are unwrapped to
+  their future's value type. A constant the expression already
+  is, is skipped — by literal *value*, not spelling, so
+  `return "";` gets no `''` mutant and `return 0.0;` no `0`
+  mutant; returns of a boolean literal are skipped (the
+  `BooleanLiteral` mutator already flips those); returns
+  belonging to closures or constructors are out of scope. The
+  pre-run compile check remains the safety net for any proposal
+  that does not compile.
+
+Generation deduplicates byte-identical edits (same span, same
+replacement) across mutators: `return x ?? 0;` yields the same
+program from `ReturnValue` -> `0` and from `NullCoalesce`
+keep-right, and one edit is one mutant — the first proposer's
+id is kept, along with any equivalence proof.
 
 Removal survivors get a second listing in the text reporter, a
 "Possibly unnecessary code" section: code the whole suite passes
@@ -95,7 +112,8 @@ written to the verdict cache. The proof basis is the receiver /
 operand expression's static type: a type is provably non-nullable
 when it carries no `?` suffix and is not `dynamic`, `void` or
 `Null`, with `FutureOr<T>` and type parameters unwrapping to the
-type that decides their nullability (a type parameter's bound).
+type that decides their nullability (a type parameter's bound),
+and extension types unwrapping to their representation type.
 Anything unprovable counts as nullable — a wrong skip would hide
 a killable mutant, a missed skip only costs a test run.
 
@@ -103,19 +121,54 @@ Proven cases:
 
 - `?.` -> `.` (and `?[]` -> `[]`) where the receiver's static
   type is non-nullable: the access can never short-circuit.
-- `a ?? b` -> `a` where `a`'s static type is non-nullable: the
-  right operand is never evaluated, so the expression is just
-  `a`. The keep-right mutant (`a ?? b` -> `b`) is deliberately
-  **not** skipped in that case: the original still evaluates to
-  `a`, so keeping only `b` is a genuine, killable change
-  (`x ?? 3` -> `3` dies to any test with `x != 3`).
+- `a ?? b` -> `a` where `a`'s static type is non-nullable *and
+  identical to the whole expression's static type*: the right
+  operand is never evaluated, so the expression is just `a`.
+  The type identity matters — `(1 ?? 2.5)` has static type
+  `num` while the kept `1` has type `int`, and member lookup on
+  the result (extension resolution) dispatches on that type, so
+  a test can tell the two apart. The keep-right mutant
+  (`a ?? b` -> `b`) is deliberately **not** skipped in that
+  case: the original still evaluates to `a`, so keeping only
+  `b` is a genuine, killable change (`x ?? 3` -> `3` dies to
+  any test with `x != 3`).
 - `e!` -> `e` where `e`'s static type is already non-nullable:
   the assertion can never fail.
+
+Two proof subtleties:
+
+- **Extension types** are only as non-nullable as their
+  representation type: `extension type E(int? v)` carries no
+  `?` suffix, yet `E(null)` wraps null and behaves nullably, so
+  the proof recurses into the representation type (with the
+  use's type arguments substituted) — including through a type
+  parameter's bound (`T extends E`).
+- A `NullCoalesce` operand replacement whose kept operand's
+  static type is not proven identical to the whole expression's
+  is not just unproven — it is also *routed differently*: only
+  the classic path judges it (see the eligibility table). An
+  integer literal on the right that the `??` itself coerced to
+  double (because the left operand is double) counts as
+  type-changing too: its static type reads `double` inside the
+  `??`, but standalone — in the classic mutant or a schemata
+  branch — it is an `int` again. The
+  schemata conditional is typed by its combined branches, so
+  member dispatch on its result can differ from the classic
+  mutant's; and a weak probe compares values inside the
+  original program, where the swap is not faithfully
+  observable. Mutants that do stay probe-eligible are protected
+  by the probe's infection test, which counts a runtime-type
+  difference as infection (`1 == 1.0` is not observational
+  equality — a test may assert `is int`).
 
 Nothing else is skipped. Heuristic equivalences (for example
 `return await e` outside a `try`) are treated as normal mutants,
 and in syntactic-fallback mode (no resolved types) no skips
-happen at all — nothing is proven there.
+happen at all — nothing is proven there. Equivalence-proven
+mutants are also kept out of coverage collection: probing one
+would evaluate its replacement (running getters an extra time)
+and write its id into the coverage cache for a mutant that is
+never judged.
 
 ### Per-mode eligibility
 
@@ -123,7 +176,7 @@ happen at all — nothing is proven there.
 |---|---|---|---|---|
 | operator / boolean / `MethodExpression` | yes | expression sites only | probe-eligible sites only | probe-eligible per case; others at file level |
 | `ReturnValue` | yes | yes (expression span) | probe-eligible sites only (a returned side-effect-free binary expression) | as above |
-| `NullAwareAccess` / `NullCoalesce` / `AwaitRemoval` / `NullAssertionRemoval` | yes | yes (expression spans) | probe-eligible sites only (in practice `??` over side-effect-free operands) | as above |
+| `NullAwareAccess` / `NullCoalesce` / `AwaitRemoval` / `NullAssertionRemoval` | yes | yes (expression spans), except type-changing `NullCoalesce` operand replacements | probe-eligible sites only (in practice `??` over side-effect-free operands), except type-changing operand replacements | as above (type-changing operand replacements at file level) |
 | `StatementRemoval` / `CallRemoval` | yes | no — statement-level sites take the classic path inside the run (logged) | no | no probe point: judged at file level (logged) |
 
 Schemata and the probe modes can only represent expression

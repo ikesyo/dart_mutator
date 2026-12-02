@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased
+
+Soundness fixes to the 0.8.0 mutator expansion, from review:
+
+- Fixed: **equivalence proofs vs extension types**. A type is
+  no longer proven non-nullable when it is an extension type
+  whose representation type admits null (`extension type
+  E(int? v)` wraps null despite having no `?` suffix), nor when
+  it is a type parameter bounded by such a type. `?.`, `??`
+  keep-left and `!` mutants on those types are executed again
+  instead of being wrongly `Ignored`.
+- Fixed: **`??` keep-left equivalence** additionally requires
+  the left operand's static type to be identical to the whole
+  expression's: `(1 ?? 2.5)` is typed `num`, the kept `1` is
+  `int`, and extension dispatch on the result can tell them
+  apart.
+- Fixed: **type-changing `NullCoalesce` operand replacements**
+  (kept operand's static type not proven identical to the
+  expression's — including an integer literal on the right that
+  the `??` coerced to double, which reads identical but reverts
+  to `int` standalone) are judged by the classic path in every
+  mode.
+  Schemata's combined conditional and weak probing observe such
+  a swap through the wrong static type and could report false
+  kills / false survivals, which were then cached.
+- Fixed: the **weak probe** counts a runtime-type difference
+  as infection, so `a ?? b` with `a = 1` (int) and `b = 1.0`
+  (double) no longer looks uninfected under `==`.
+- Fixed: **`CallRemoval` id collisions** — repeated identical
+  cascade sections (`..step()..reset()..step()`) now get
+  distinct ids (the section's own AST path), so they no longer
+  share a verdict-cache or accept-list entry. The first section
+  of a null-shorting cascade (`x?..a()..b()`) is never removed:
+  its `?..` guards the remaining sections.
+- Fixed: **`ReturnValue`** no longer proposes `null` for a bare
+  type parameter (`T identity<T>(T x) => x`); `T?` still
+  qualifies. Byte-identical edits proposed by two mutators
+  (e.g. `return x ?? 0;`) are now generated once, and the
+  already-that-constant check compares literal values, so
+  `return "";` gets no `''` mutant.
+- Fixed: **coverage collection** no longer probes
+  equivalence-proven mutants (their replacements were
+  evaluated during collection and their ids written into the
+  coverage cache).
+
 ## 0.8.0 (2026-12-02)
 
 Mutator expansion: removal and return-value mutators,
