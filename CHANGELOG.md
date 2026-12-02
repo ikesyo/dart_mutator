@@ -119,6 +119,24 @@ Further soundness fixes from the final confirmation review:
   no `null` mutant, and the extension-type behaviour above is
   unchanged.
 
+Further soundness fixes from the confirmation review of the
+whitelist:
+
+- Fixed: **the `??` whitelist now requires inference-free
+  operands**. A generic invocation whose type arguments were
+  inferred could still receive them from the `??` context:
+  with `List<num>? xs` and `List<T> one<T>(T x)`, the fallback
+  in `(xs ?? one(1))` infers `T = num` from the left operand
+  while the standalone replacement infers `T = int` from its
+  argument, so schemata could still report a false kill for
+  the keep-right mutant. An invocation operand now stays
+  eligible only when its type arguments are spelled in the
+  source or it has none to infer. A generic function or
+  method tear-off operand is likewise type-changing, because
+  generic function instantiation is context-driven. The
+  judging-semantics cache version is bumped to 3, so verdicts
+  recorded under the previous routing are discarded on load.
+
 ## 0.8.0 (2026-12-02)
 
 Mutator expansion: removal and return-value mutators,

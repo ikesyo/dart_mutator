@@ -177,7 +177,24 @@ Two proof subtleties:
   access, an invocation, an index, `this` or `super`. Those
   shapes take their type from the declaration they denote, so
   the type read inside the original AST is the type the
-  standalone replacement carries. Everything else is
+  standalone replacement carries. Two of the shapes are
+  eligible only when their generic instantiation, if any, is
+  fixed by the source rather than inferred, because generic
+  instantiation is context-driven too. An invocation whose
+  type arguments were inferred can have received them from
+  the `??` context: with `List<num>? xs` and
+  `List<T> one<T>(T x)`, the fallback in `(xs ?? one(1))`
+  infers `T = num` from the left operand, while the
+  standalone replacement `one(1)` infers `T = int` from its
+  argument, and member dispatch on the result can tell the
+  two apart. Type arguments spelled in the source
+  (`one<num>(1)`) and non-generic callees stay eligible. An
+  identifier or member access that denotes a generic
+  function or method is a tear-off, and instantiating a
+  generic function is likewise driven by the context it is
+  used in, so tear-offs of generic functions/methods are
+  type-changing as well; variables, getters and non-generic
+  functions/methods stay eligible. Everything else is
   type-changing, because contextual typing cannot be
   disproven for composite operands: an integer literal the
   `??` coerced to `double` is an `int` again standalone; a

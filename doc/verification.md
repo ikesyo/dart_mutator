@@ -819,6 +819,72 @@ re-review fixes above (6 of 7 findings confirmed resolved;
 - Regression: full tool suite **219/219** (216 pre-existing +
   3 new), `dart analyze` clean, `example_plugin` 4/4.
 
+### 2026-12-02 (v0.8.0 confirmation review fixes, Dart SDK 3.13.3, the development machine)
+
+One item remained from the confirmation review of the
+whitelist fixes above (the nullable-`FutureOr` item was
+confirmed resolved; this was the other): the whitelist still
+admitted a generic invocation operand, whose type arguments
+can be inferred from the `??` context — with
+`List<num>? xs` and `List<T> one<T>(T x)`, the fallback in
+`(xs ?? one(1))` infers `T = num` from the left operand, so
+its static type reads identical to the whole expression's,
+while the classic keep-right replacement `one(1)` infers
+`T = int` from its argument and member dispatch on the
+result (`.ok` extension getters on `List<int>` vs
+`List<num>`) can tell the two apart — schemata could still
+report a false kill. The whitelist now requires
+inference-free operands:
+
+- An invocation operand is type-changing when its type
+  arguments were inferred rather than spelled in the source
+  (the resolved AST records the actual type arguments, so an
+  unspelled non-empty list is exactly the inferred case).
+  That covers generic functions and methods, generic methods
+  on any receiver, local generic functions, and calls through
+  a value of generic function type; a callee-producing
+  invocation (`makeFn()(1)`) is followed through. Spelled
+  type arguments (`one<num>(1)`) and non-generic callees stay
+  eligible — methods whose type parameters come from the
+  enclosing class record no type arguments of their own and
+  are unaffected.
+- An identifier or member-access operand that denotes a
+  generic function or method is a tear-off, and generic
+  function instantiation is context-driven, so it is
+  type-changing too. Variables, getters and non-generic
+  functions/methods stay eligible. (A tear-off the analyzer
+  instantiates at the site is a `FunctionReference` node,
+  which was never a whitelisted shape.)
+- Asserted at generation level (inferred generic function
+  and method invocations flagged on both sides of the `??`;
+  the spelled-type-argument invocation stays eligible;
+  generic function and method tear-offs flagged) and
+  end-to-end on a `List<T>` dispatch fixture added to the
+  mode-routing tests: the `checkGeneric` keep-right mutant
+  is Survived under `--schemata` with origin `classic`,
+  matching the classic verdict.
+- The judging-semantics cache version is bumped to 3: the
+  routing change alters judging semantics, so verdicts
+  recorded under the previous routing are discarded on load.
+- Example ground truth (classic, cold cache): **unchanged —
+  68 mutants, 64 killed / 3 survived / 1 CompileError, score
+  95.5%**.
+- pub_semver spot check (fresh copy of pub_semver 2.2.1,
+  classic, cold cache): **429 mutants — 307 killed /
+  48 survived / 74 CompileError, score 86.5%**, identical in
+  total and in per-kind breakdown to the previous trials
+  (`ReturnValue` 66, `StatementRemoval` 16, `CallRemoval` 5,
+  `NullCoalesce` 4, `NullAssertionRemoval` 21): the routing
+  change does not affect classic generation or verdicts, as
+  required. The verification wrapper was OOM-killed after
+  the tool's report was written; the checkpointed cache held
+  all 429 verdicts (judging version 3), so the totals —
+  read from the completed report — are complete. The
+  lib/test trees verified byte-identical to the pristine
+  package afterwards.
+- Regression: full tool suite **222/222** (219 pre-existing +
+  3 new), `dart analyze` clean, `example_plugin` 4/4.
+
 ## Layout
 
 ```
