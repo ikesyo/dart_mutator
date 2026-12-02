@@ -217,7 +217,7 @@ dependencies:
           reason: 'syntactic mutators still fire');
     });
 
-    test('syntactic mutant ids are identical under resolved generation',
+    test('syntactic mutant ids are unchanged under resolved generation',
         () async {
       final exampleDir = p.join(Directory.current.path, 'example');
       final source = await File(p.join(exampleDir, 'lib', 'pricing.dart'))
@@ -230,7 +230,18 @@ dependencies:
               .toSet();
       final fromSyntactic =
           generateMutants('lib/pricing.dart', source).map((m) => m.id).toSet();
-      expect(fromResolved, fromSyntactic);
+      // Every syntactic ID survives resolved generation byte-for-
+      // byte; resolved generation only ADDS mutants (typed
+      // MethodExpression swaps, and ReturnValue since the mutator
+      // expansion — the additions must never rewrite an old ID).
+      expect(fromResolved, containsAll(fromSyntactic));
+      expect(
+        fromResolved.difference(fromSyntactic).every((id) =>
+            id.contains('|MethodExpression|') ||
+            id.contains('|ReturnValue|')),
+        isTrue,
+        reason: 'resolved generation added an unexpected mutant kind',
+      );
     });
   });
 
