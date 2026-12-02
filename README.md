@@ -17,8 +17,20 @@ Distributed from this repository; not published to pub.dev.
   enclosing function's hash — comment/whitespace edits above a
   function never invalidate its verdicts.
 - Built-in mutators: binary/relational/logical operators,
-  boolean literals, and type-aware method-call swaps
-  (`MethodExpression`, resolved types with syntactic fallback).
+  boolean literals, type-aware method-call swaps
+  (`MethodExpression`, resolved types with syntactic fallback),
+  removal mutators (`StatementRemoval`, `CallRemoval`),
+  return-value replacement (`ReturnValue`), and null-aware /
+  await mutators (`NullAwareAccess`, `NullCoalesce`,
+  `AwaitRemoval`, `NullAssertionRemoval`).
+- Analyzer-proven equivalence skips: null-aware mutants whose
+  resolved types prove them equivalent are reported as `Ignored`
+  with an `equivalent:` reason — never executed, never cached,
+  excluded from the score (see doc/mutators.md for the proof
+  rules).
+- Removal survivors are listed twice: as survivors, and in a
+  "Possibly unnecessary code" section of the text summary —
+  code the tests pass without is a deletion candidate.
 - Pre-run compile check: mutants that introduce new analyzer
   errors are classified `CompileError` without a test run.
 - `--since <ref>`: diff-driven runs (only functions the diff
@@ -105,8 +117,11 @@ gate failed, 2 = usage error, 4 = baseline failure.
 Measured on the bundled `example/` (Dart SDK 3.13.3, shared VM —
 relative, not absolute):
 
-- 31 mutants: **27 killed / 3 survived / 1 CompileError**,
-  score 90.0%; a second run reuses all 31 verdicts.
+- 68 mutants: **64 killed / 3 survived / 1 CompileError**,
+  score 95.5%; a second run reuses all 68 verdicts. (The 31
+  pre-v0.8.0 mutants keep their exact verdicts — 27/3/1; the
+  growth is the `ReturnValue` mutator's 37 additions, all
+  killed.)
 - Per-mutant cost: classic **~1,222 ms** vs `--schemata`
   **~101 ms** (apparent survivors re-verified classically;
   differential vs classic: 0 mismatches).

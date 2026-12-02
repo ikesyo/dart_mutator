@@ -528,6 +528,95 @@ HTML reporter, incremental verdict checkpointing.
   the only report changes are additive (the agent summary's
   `ignored` count).
 
+### 2026-12-02 (v0.8.0, Dart SDK 3.13.3, the development machine)
+
+Mutator expansion: removal mutators (`StatementRemoval`,
+`CallRemoval`), `ReturnValue`, the null-aware / await mutators
+(`NullAwareAccess`, `NullCoalesce`, `AwaitRemoval`,
+`NullAssertionRemoval`), and analyzer-proven equivalence skips.
+
+- Generation, verified on a resolved probe package and in unit
+  tests: `StatementRemoval` removes invocation statements in
+  blocks only (never declarations, assignments, returns, or
+  unbraced `if`/`while` bodies); `CallRemoval` removes cascade
+  invocation sections with the leading `..` in the span
+  (assignment sections excluded); `ReturnValue` proposes exactly
+  the constants the declared return type admits (async
+  unwrapped, `dynamic` -> `null` only, a type parameter -> at
+  most `null`, boolean-literal returns skipped, closure and
+  constructor returns skipped — including the getter case, whose
+  body attaches to the declaration with no `FunctionExpression`
+  in between; that case was caught by a failing test during
+  development and fixed).
+- Equivalence proofs: on the probe package, `?.` over a
+  non-nullable receiver, `??` keep-left over a non-nullable
+  left operand, and `!` over a non-nullable operand are marked
+  `equivalent:`; every nullable counter-case is unmarked, and
+  the `??` keep-right mutant over a non-nullable left operand
+  is deliberately unmarked (the original evaluates to the left
+  operand, so keeping only the right one is killable — pinned
+  by a runner-level test where it executes and dies). At runner
+  level the proven mutants are `Ignored` with origin
+  `equivalent`, cost no run, appear in no cache entry, leave
+  the score, and surface as agent `ignored` records flagged
+  `equivalent: true`. Syntactic generation marks nothing.
+- Example ground truth (classic, cold cache): **68 mutants —
+  64 killed / 3 survived / 1 CompileError, score 95.5%**. The
+  31 pre-v0.8.0 mutants keep their exact verdicts (27/3/1, same
+  three designed survivors); all 37 additions are `ReturnValue`
+  mutants and all are killed (the example has no invocation
+  statements, cascades, or null-aware syntax, so the other new
+  kinds add none there). Per-file: pricing 11 -> 22, tax 4 ->
+  10, stats 16 -> 36.
+- Differentials on `example/`, fresh copies per mode: schemata
+  64/3/1 and coverage 64/3/1, per-mutant comparison against
+  classic **0 mismatches on all 68**. The removal E2E fixture
+  (a counter-observed call, a decorative `print`) agrees across
+  classic/schemata/coverage too, and its surviving `print`
+  removal lands in the text report's "Possibly unnecessary
+  code" data (`RunSummary.removalSurvivors`) while the killed
+  removal does not.
+- Flutter (`example_flutter/`, Flutter 3.50.1 / Dart 3.14.0):
+  measured on a copy outside the repo tree — inside the tree
+  the root package's analysis context claims the folder and
+  resolution degrades to syntactic, which reproduces on the
+  pre-change tree as well (an environment quirk, not a
+  regression; inside-tree runs still complete classically).
+  Resolved ground truth: **12 mutants — 9 killed / 3 survived /
+  0 CompileError, score 75.0%**. The 10 pre-v0.8.0 mutants keep
+  their exact verdicts (7 killed; the `>=`, `round -> floor`
+  and `round -> ceil` survivors); the 2 additions are
+  `StatementRemoval` mutants in the widget file (`setState`
+  call and the `cart.add` call inside it), both killed by the
+  widget test.
+- pub_semver spot check (fresh copy of pub_semver 2.2.1,
+  classic, cold cache; the run was paused and resumed once via
+  the checkpointed verdict cache): **429 mutants — 307 killed
+  / 48 survived / 74 CompileError, score 86.5%**, vs the
+  earlier trial's 313 mutants at 225/38/50, 85.6%. The growth
+  is the new kinds: `ReturnValue` 66 (64 killed / 2 survived),
+  `StatementRemoval` 16 (12/4), `CallRemoval` 5 (1/4),
+  `NullCoalesce` 4 (3 killed / 1 CompileError),
+  `NullAssertionRemoval` 21 (all CompileError via the
+  pre-check — pub_semver's `!` operands are genuinely nullable
+  values used where a non-nullable is required, so deleting
+  the assertion never compiles; the expected outcome). No
+  equivalence skips occurred (no provably non-nullable
+  null-aware sites in that codebase) and no `?.`/`await` sites
+  exist there. Old-kind mutants total 317 vs 313 in the
+  earlier trial (+4; no mechanism in this change set adds
+  old-kind mutants — the earlier trial's exact pub_semver
+  version is not recorded, so this reads as point-release
+  source drift). No crashes, no pathological explosion (+37%
+  total). The "Possibly unnecessary code" section lists 8
+  removal survivors, all `StringBuffer` writes in
+  `version_range.dart` string-building paths the tests do not
+  assert. The target tree was verified byte-identical to the
+  pristine package afterwards (also after a mid-run SIGTERM —
+  the kill-residue protection restored the file being judged).
+- Regression: full tool suite **185/185** (158 pre-existing +
+  27 new), `dart analyze` clean, `example_plugin` 4/4.
+
 ## Layout
 
 ```

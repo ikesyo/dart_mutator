@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.8.0 (2026-12-02)
+
+Mutator expansion: removal and return-value mutators,
+null-aware / await mutators, and analyzer-proven equivalence
+skips.
+
+- Added: **removal mutators**. `StatementRemoval` deletes an
+  expression statement whose expression is an invocation
+  (block-level statements only; declarations, returns and
+  assignments are never removed). `CallRemoval` deletes one
+  invocation section of a cascade, span including the leading
+  `..`. Both are statement-level sites: the classic path judges
+  them in every mode (schemata and coverage log the exclusion).
+  Survivors of either are additionally listed in a new
+  "Possibly unnecessary code" section of the text summary.
+- Added: **`ReturnValue`** (resolved generation only). Replaces
+  a `return <expr>;` expression with a constant the declared
+  return type admits: `null` (nullable types only), `0`, `''`,
+  `true`, `false`, `[]` or `{}`, one mutant per (site,
+  constant); async return types are unwrapped, boolean-literal
+  returns and closure/constructor returns are skipped.
+- Added: **null-aware / await mutators**. `NullAwareAccess`
+  (`a?.b` -> `a.b`, `a?.b()` -> `a.b()`, `a?[i]` -> `a[i]`),
+  `NullCoalesce` (`a ?? b` -> `a` and -> `b`), `AwaitRemoval`
+  (`await e` -> `e`), `NullAssertionRemoval` (`e!` -> `e`).
+  The token-level mutators also fire under syntactic fallback.
+- Added: **analyzer-proven equivalence skips**. When resolved
+  types prove a null-aware mutant equivalent — `?.`/`?[]` with
+  a non-nullable receiver, `a ?? b` -> `a` with a non-nullable
+  left operand, `e!` -> `e` with a non-nullable operand — it is
+  classified `Ignored` at generation time with an `equivalent:`
+  status reason: never executed, never cached, excluded from
+  the score, and emitted as an `ignored` record (flagged
+  `equivalent: true`) by the agent reporter. Deliberately not
+  skipped: `a ?? b` -> `b` with a non-nullable left operand
+  (the original still evaluates to `a`, so keeping only `b` is
+  a real, killable change). No skips happen without resolved
+  types.
+- Changed: the text summary splits the old single `ignored:`
+  line into an accepted count (shown when an accept ledger
+  applies) and an `equivalent:` count (shown when proofs
+  applied).
+- Example ground truth (classic): 68 mutants — 64 killed /
+  3 survived / 1 CompileError, score 95.5%. The 31 pre-0.8.0
+  mutants keep their exact verdicts (27/3/1); the growth is
+  `ReturnValue`'s 37 additions, all killed. Schemata and
+  coverage differentials vs classic: 0 mismatches on all 68.
+
 ## 0.7.0 (2026-12-02)
 
 Workflow features modelled on mizchi/mutator: an accept list

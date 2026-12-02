@@ -30,7 +30,7 @@ design model as a whole:
   infect);
 - mutation schemata: compile all mutants once, switch between
   them at runtime;
-- the accept list (batch 10): a committed ledger of
+- the accept list (v0.7.0): a committed ledger of
   known-equivalent mutants, reported as `Ignored` and excluded
   from the score.
 
@@ -78,7 +78,7 @@ re-verification), including the group-per-file scoping of
 |  | mutation_test | dart_mutant | mutate4dart | test_gates | dart_mutator |
 |---|---|---|---|---|---|
 | Analysis | Text replacement (regex) | Analyzer AST, resolved types | Analyzer AST, no resolved types | via dart_mutant | Analyzer AST, resolved types with syntactic fallback |
-| Type-aware mutators | — | Yes | No (operator-level) | via dart_mutant | Yes (method-call swaps) |
+| Type-aware mutators | — | Yes | No (operator-level) | via dart_mutant | Yes (method-call swaps, return-value constants, null-aware equivalence proofs) |
 | Mutation schemata | — | Yes (pure Dart) | — | via dart_mutant | Yes (VM; apparent survivors re-verified classically) |
 | Per-test-case coverage | — | — | lcov-based test filtering | — | Yes (`--coverage`) |
 | Diff-driven runs | — | — | Yes (`--diff`) | — | Yes (`--since`) |
@@ -87,6 +87,8 @@ re-verification), including the group-per-file scoping of
 | Config file | XML | No | YAML | — | No (CLI flags only) |
 | Reporters | — | Stryker JSON | Many formats | — | Text, JSON, HTML, agent JSONL, reporter plugins |
 | Accept list (equivalent mutants) | — | — | — | — | Yes (`dart_mutator.accepted.json`) |
+| Proven-equivalent skips (analyzer types, no run spent) | — | — | — | — | Yes (`equivalent:` Ignored) |
+| Removal / structural mutators | — | — | — | — | Yes (statement & cascade-section removal, return-value replacement) |
 | Plugins | — | — | — | — | Mutator and reporter plugins |
 | Flutter support | — | — | — | — | Classic path via `flutter test`; fast paths VM-only |
 | Minimum Dart SDK | — | 3.11+ | — | via dart_mutant | ^3.11.0 |

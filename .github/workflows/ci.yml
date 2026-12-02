@@ -34,7 +34,7 @@ jobs:
           set -e
           cat smoke.txt
           test "$code" -eq 1
-          grep -Eq 'killed:\s+27$' smoke.txt
+          grep -Eq 'killed:\s+64$' smoke.txt
           grep -Eq 'survived:\s+3$' smoke.txt
           grep -Eq 'compileError:\s+1$' smoke.txt
-          grep -Eq 'score:\s+90\.0%' smoke.txt
+          grep -Eq 'score:\s+95\.5%' smoke.txt
