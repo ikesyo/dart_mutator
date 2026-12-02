@@ -274,6 +274,18 @@ path would kill can be decided `Survived` by weak mode. Treat
 weak verdicts on sites whose values flow into identity-sensitive
 code with suspicion and confirm them with a classic run.
 
+A second known limitation of the same purity analysis: it
+judges an operand by its own syntax, so a read of a
+user-defined getter counts as pure even when the getter's
+body changes state (`int get next => ++counter`). A
+probe-based verdict — weak mode, or a schemata `??` swap
+whose discarded operand is such a getter — can then diverge
+from the classic verdict. Getters are expected to be
+side-effect-free (the Dart style guide treats a state-changing
+getter as a defect in the code under test), so this is
+recorded rather than analysed away; confirm probe verdicts
+near state-changing getters with a classic run.
+
 ### Per-mode eligibility
 
 | mutator group | classic | schemata | weak | coverage |
