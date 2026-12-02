@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.7.0 (2026-12-02)
+
+Workflow features modelled on mizchi/mutator: an accept list
+for equivalent mutants, an HTML reporter, and resumable runs.
+
+- Added: **accept list**. `dart_mutator accept <target>
+  <mutant-id> --reason "<text>"` records a mutant in
+  `<target>/dart_mutator.accepted.json` (a JSON list of
+  `{"id", "reason"}` entries, committed by the user; the id is
+  validated against the mutants the target generates, and
+  re-accepting updates the reason). Accepted mutants still
+  execute or reuse their verdict, but are reported with the
+  new status `Ignored` carrying their reason, and are excluded
+  from the score denominator and from `--threshold-break`
+  gating (a run whose survivors are all accepted exits 0).
+  The ledger is a report-time overlay — the verdict cache
+  always stores the real verdict, so editing the ledger never
+  invalidates cached results. On whole-target runs, entries
+  whose mutant is no longer generated are listed as stale
+  (warning only; `--since` runs skip stale reporting). The
+  text summary counts ignored mutants separately and marks
+  accepted survivors in the survivor list; the agent reporter
+  emits `ignored` records with status and reason and counts
+  them in its summary record. A malformed ledger is an error
+  (exit 2).
+- Added: **HTML reporter** (`--reporter html`). Writes a
+  single-file HTML report next to the JSON report (default
+  `<target>/reports/mutation/mutation.html`) with the run's
+  schema v2 JSON inlined and rendered by the
+  mutation-testing-elements web component, loaded from a
+  pinned CDN URL (unpkg, `mutation-testing-elements@3.9.0`);
+  viewing needs network access. Inlined JSON escapes `<` so a
+  `</script>` sequence in a mutated source cannot break the
+  page.
+- Added: **incremental verdict checkpointing**. The verdict
+  cache is now saved during the run as verdicts are recorded
+  (at most once per ~2 s, plus the existing final save), with
+  atomic writes (temp file + rename) serialised through a
+  save queue. A run killed mid-flight leaves a valid cache
+  with every verdict recorded up to the last checkpoint, and
+  the next run reuses them; previously an interrupted run
+  lost everything it had computed.
+
+
 ## 0.6.0 (2026-11-21)
 
 Aggregated test execution ("test optimization") for the classic

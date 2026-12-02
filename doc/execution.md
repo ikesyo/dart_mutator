@@ -272,7 +272,17 @@ dart run bin/dart_mutator.dart select-tests <target-package-dir> --since HEAD
 dart run bin/dart_mutator.dart select-tests <target-package-dir> --since HEAD --format json
 ```
 
-The cache lives in `<target>/.dart_mutator/cache.json`.
+The cache lives in `<target>/.dart_mutator/cache.json`. Since
+batch 10 the runner also *checkpoints* it during the run:
+verdicts are persisted incrementally as they are recorded, at
+most once per ~2 seconds of wall time (plus the final save).
+Writes are atomic (temp file + rename) and serialised through
+the cache's save queue, so a run killed mid-flight leaves a
+valid cache holding every verdict recorded up to the last
+checkpoint — the next run reuses them (watch the `reused`
+count) instead of starting over. Checkpointing never races:
+`record()` in the runner is the only store point and stays
+sequential even when `--jobs` parallelises evaluation.
 
 ## Measured results
 

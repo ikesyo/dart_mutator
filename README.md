@@ -34,7 +34,12 @@ Distributed from this repository; not published to pub.dev.
 - `--coverage`: per-test-case covering sets and case-level
   judging for probe-eligible mutants.
 - Reporters: human summary, mutation-testing-elements JSON,
-  `--reporter agent` JSONL with fix hints, and reporter plugins.
+  `--reporter agent` JSONL with fix hints, `--reporter html`
+  single-file HTML, and reporter plugins.
+- Accept list: `dart_mutator accept` records known-equivalent
+  mutants in a committed ledger (`dart_mutator.accepted.json`);
+  they are reported as `Ignored` and leave the score and the
+  threshold gate.
 - `--watch`: rerun on source/test edits.
 - Plugins: custom mutators by library composition, reporter
   plugins by subprocess + JSON (see Documentation).
@@ -76,7 +81,7 @@ cd example && dart pub get && dart run ../bin/dart_mutator.dart .
 | `--[no-]baseline` | run the unmutated suite first (default on; abort = exit 4) |
 | `--threshold-break <n>` | fail (exit 1) when the score is below `n` percent |
 | `--force` | ignore the cache, re-execute everything |
-| `--reporter text\|agent` | stdout format: summary or JSONL records |
+| `--reporter text\|agent\|html` | stdout format: summary or JSONL records; `html` also writes a single-file HTML report next to the JSON report |
 | `--reporter-plugin <cmd>` | shell command fed the JSON report (repeatable) |
 | `--output <path>` | text summary file (default `<target>/reports/mutation/report.txt`) |
 | `--report <path>` | JSON report file (default `<target>/reports/mutation/mutation.json`) |
@@ -90,6 +95,7 @@ cd example && dart pub get && dart run ../bin/dart_mutator.dart .
 | `--kill-matrix` | run every covering unit per mutant; print the kill matrix |
 | `--watch` | rerun when sources or tests change |
 | `select-tests` | subcommand: rank test files by kills/coverage (stored runs or `--since`) |
+| `accept <id> --reason <text>` | subcommand: record a mutant in the accept list (`dart_mutator.accepted.json`) so runs report it as `Ignored` |
 
 Exit codes: 0 = no survivors and gate passed, 1 = survivors or
 gate failed, 2 = usage error, 4 = baseline failure.

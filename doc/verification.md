@@ -476,6 +476,58 @@ Tool itself:
 - `example_plugin` — `dart test` **4 tests, all passed**
 - `dart analyze` — **No issues found**
 
+### Batch 10 (2026-12-02, Dart SDK 3.13.3, the development machine)
+
+Workflow features modelled on mizchi/mutator: accept list,
+HTML reporter, incremental verdict checkpointing.
+
+- Accept list: ledger unit tests (roundtrip with id-sorted
+  atomic writes, upsert updates instead of duplicating,
+  malformed ledgers rejected) and a fixture differential —
+  accepting the fixture's boundary survivor flips it to
+  `Ignored` with `verdictStatus: Survived`, drops it from the
+  score (score recomputed as killed / (killed + survived - 1)),
+  leaves the cached verdict itself untouched, and produces the
+  agent `ignored` record and the JSON report's
+  `status: Ignored` + reason. A bogus ledger entry is reported
+  stale on a whole-target run and never on a `--since` run.
+  CLI level: missing `--reason` exits 2, an unknown id exits 1
+  and writes nothing, re-accepting updates the reason, and a
+  fixture run exits 1 with a live survivor but 0 once every
+  survivor is accepted.
+- Score math on the bundled `example/` (fresh copy, cold
+  cache): no ledger — exactly 27 killed / 3 survived /
+  1 CompileError, score 90.0%. After `accept`ing the
+  `pricing.dart` `>=` survivor through the real CLI and adding
+  a bogus entry by hand: 27 / 2 / 1 with `ignored: 1`, score
+  **93.1%** (= 27 / (27 + 2)), the accepted survivor listed
+  with its `[accepted: ...]` marker, and the bogus entry
+  listed under stale entries.
+- HTML reporter: the generated page pins
+  `mutation-testing-elements@3.9.0` (unpkg), inlines the
+  report JSON in an `application/json` block, and the payload
+  extracted back out deep-equals the JSON reporter's document
+  (unit and end-to-end). A source containing a literal
+  `</script>` round-trips exactly and cannot break the page
+  (exactly the three structural `</script>` closings remain).
+  An accepted mutant appears in the HTML payload as `Ignored`
+  with its reason.
+- Checkpointing: unit tests cover checkpointed verdicts
+  surviving without a final save, the ~2 s throttle, and
+  atomic saves (valid JSON, no temp file left). End-to-end on
+  a fresh `example/` copy: a classic run killed with `kill -9`
+  ~18 s in (baseline + first verdicts done) left a valid
+  `cache.json` holding the 3 verdicts recorded so far; killed
+  again near completion, the next run recovered the session
+  residue, reused **31/31** verdicts, reproduced 27/3/1 at
+  90.0%, and left the lib tree byte-identical to the pristine
+  example.
+- Regression: full tool suite 158/158 (141 pre-batch-10 + 17
+  new), `dart analyze` clean, `example_plugin` 4/4. The batch
+  3/4/8/9 differentials are unaffected: with no ledger present
+  the only report changes are additive (the agent summary's
+  `ignored` count).
+
 ## Layout
 
 ```

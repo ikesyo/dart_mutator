@@ -2,8 +2,10 @@
 
 [Back to README](../README.md)
 
-What a run produces: the JSON report, the agent reporter,
-`select-tests`, the kill matrix, and reporter plugins.
+What a run produces: the JSON report, the HTML report, the
+agent reporter, `select-tests`, the kill matrix, and reporter
+plugins — plus the accept list that keeps known-equivalent
+mutants out of the score.
 
 ## JSON report
 
@@ -11,7 +13,9 @@ Every completed run writes a mutation-testing-elements schema v2
 JSON report (default `<target>/reports/mutation/mutation.json`,
 or `--report <path>`). Per mutant it records the id,
 `mutatorName`, `replacement`, location, `status` (`Killed` /
-`Survived` / `CompileError`), duration, `coveredBy` (the selected
+`Survived` / `CompileError` / `Ignored` — the last for accepted
+mutants, whose `statusReason` is their accept-list reason; see
+below), duration, `coveredBy` (the selected
 test files), `killedBy` when non-empty, `statusReason` where one
 exists, and `origin` when the verdict did not come from the
 classic path (`precheck` / `schemata` / `weak` / `coverage`).
@@ -21,6 +25,64 @@ Case-granular mutants additionally carry
 top-level `killMatrix` (file level) and `killMatrixCases` (case
 level) fields. The same document is what reporter plugins
 receive on stdin (see [plugins.md](plugins.md)).
+
+## Accept list
+
+Some mutants cannot be killed because they are *equivalent* —
+the mutated code behaves identically (a `>=` boundary the
+contract never distinguishes, say). Re-litigating them on every
+run trains everyone to ignore the survivor list. The accept
+list is the ledger for those mutants, modelled on
+mizchi/mutator's:
+
+```
+dart_mutator accept <target> <mutant-id> --reason "<text>"
+```
+
+`--reason` is required. The subcommand generates the target's
+mutants, verifies the id exists (an unknown id is an error and
+changes nothing), and inserts or updates the entry in
+`<target>/dart_mutator.accepted.json` — a JSON list of
+`{"id": ..., "reason": ...}` objects, written atomically and
+sorted by id. Commit the file: mutant IDs are
+position-independent, so entries survive unrelated edits.
+Accepting the same id again updates its reason, never
+duplicates it.
+
+On a run, an accepted mutant still executes (or reuses its
+cached verdict) exactly like any other, but is then reported
+with status `Ignored` and its reason, and is **excluded from
+the score denominator and from `--threshold-break` gating** —
+a run whose survivors are all accepted exits 0. The text
+summary counts ignored mutants separately and lists accepted
+survivors in the survivor section marked `[accepted: ...]`;
+the agent reporter emits an `ignored` record carrying the
+status, the verdict it would have had, and the reason.
+
+The ledger is a report-time overlay: editing it never
+invalidates the verdict cache, which always stores the real
+verdict. A malformed ledger is an error (exit 2), never
+silently ignored.
+
+**Stale entries.** On a run that covers the whole target (not
+a `--since` run — a subset cannot judge), ledger entries whose
+id is not among the generated mutants are listed after the run
+as stale, so dead entries can be pruned. Stale entries are a
+warning, never a failure.
+
+## HTML reporter
+
+`--reporter html` additionally writes a single-file HTML
+report next to the JSON report (same directory; a `.json`
+report path becomes `.html`, so by default
+`<target>/reports/mutation/mutation.html`). The page inlines
+the run's schema v2 JSON — the exact document the JSON
+reporter writes — and renders it with the
+[mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements)
+web component, loaded from a pinned CDN URL
+(`mutation-testing-elements@3.9.0` on unpkg). Viewing the
+report therefore needs network access; the file itself is
+self-contained data-wise and can be archived or shared as-is.
 
 ## Agent reporter
 
@@ -43,9 +105,14 @@ files), `fallback`, `fix` (machine-readable kind) and `fixHint`:
 | BooleanLiteral | `both-outcomes` | assert both true and false outcomes |
 | MethodExpression | `member-swap` | assert which member result is used (rounding direction, first vs last, before vs after, key vs value) |
 
+Accepted mutants are not survivors: each produces a
+`{"type": "ignored", "status": "Ignored", "reason": ...,
+"verdict": ..., "id": ..., ...}` record instead (see
+[Accept list](#accept-list)).
+
 The final record is `{"type": "summary", "total": ..., "killed": ...,
-"survived": ..., "compileError": ..., "reused": ..., "executed": ...,
-"prechecked": ..., "weakDecided": ..., "score": ...}`.
+"survived": ..., "compileError": ..., "ignored": ..., "reused": ...,
+"executed": ..., "prechecked": ..., "weakDecided": ..., "score": ...}`.
 
 ## select-tests
 

@@ -29,7 +29,10 @@ design model as a whole:
 - weak mutation (probe runs that decide mutants no test can
   infect);
 - mutation schemata: compile all mutants once, switch between
-  them at runtime.
+  them at runtime;
+- the accept list (batch 10): a committed ledger of
+  known-equivalent mutants, reported as `Ignored` and excluded
+  from the score.
 
 dart_mutator is an independent Dart implementation of that
 model, written from scratch on package:analyzer; it is not a
@@ -82,7 +85,8 @@ re-verification), including the group-per-file scoping of
 | Result caching / reuse | — | — | — | — | Yes (function-hash verdict cache) |
 | Score threshold | — | No | Yes | Yes (fixed 100% gate) | Yes (`--threshold-break`) |
 | Config file | XML | No | YAML | — | No (CLI flags only) |
-| Reporters | — | Stryker JSON | Many formats | — | Text, JSON, agent JSONL, reporter plugins |
+| Reporters | — | Stryker JSON | Many formats | — | Text, JSON, HTML, agent JSONL, reporter plugins |
+| Accept list (equivalent mutants) | — | — | — | — | Yes (`dart_mutator.accepted.json`) |
 | Plugins | — | — | — | — | Mutator and reporter plugins |
 | Flutter support | — | — | — | — | Classic path via `flutter test`; fast paths VM-only |
 | Minimum Dart SDK | — | 3.11+ | — | via dart_mutant | ^3.11.0 |
