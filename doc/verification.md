@@ -617,6 +617,73 @@ Mutator expansion: removal mutators (`StatementRemoval`,
 - Regression: full tool suite **185/185** (158 pre-existing +
   27 new), `dart analyze` clean, `example_plugin` 4/4.
 
+### 2026-12-02 (v0.8.0 review fixes, Dart SDK 3.13.3, the development machine)
+
+Soundness fixes to the mutator expansion, from an external
+review of the v0.8.0 change set (5 high / 4 medium / 1 low
+findings, all confirmed and fixed, each with a regression
+test):
+
+- Equivalence proofs: the non-nullability proof now recurses
+  into extension types' representation types (with
+  type-argument substitution, and through type-parameter
+  bounds), so `extension type E(int? v)` no longer proves `?.`
+  / `??` / `!` mutants equivalent; a non-nullable-representation
+  extension type still proves. `??` keep-left additionally
+  requires the left operand's static type to be identical to
+  the whole expression's (`(1 ?? 2.5)` is `num`, the kept `1`
+  is `int`, and extension dispatch can tell them apart).
+- Mode routing: `NullCoalesce` operand replacements whose kept
+  operand's static type is not proven identical to the whole
+  expression's are flagged and judged by the classic path in
+  every mode — schemata's combined conditional and weak
+  probing both observe such a swap through the wrong static
+  type. The flag also covers an integer literal on the right
+  that the `??` itself coerced to double (its static type
+  reads `double` inside the `??` but reverts to `int`
+  standalone — found while building the reviewer's dispatch
+  fixture, where `(1.0 ?? 2).ok` types the `??` as `double`).
+  The weak probe's infection test now also counts a
+  runtime-type difference (`1 == 1.0` is not observational
+  equality). End-to-end on the reviewer's fixtures: schemata
+  no longer false-kills `(1.0 ?? 2).ok` keep-right (Survived,
+  origin `classic`), and weak no longer decides
+  `pick(1, 1.0)`'s keep-right mutant Survived (infected by
+  runtime type, killed by the classic run).
+- `CallRemoval`: ids key on the cascade section's own AST
+  path, so repeated identical sections
+  (`..step()..reset()..step()`) get distinct ids; the first
+  section of a null-shorting cascade is never removed (its
+  `?..` guards the remaining sections).
+- `ReturnValue`: no `null` mutant for a bare type parameter
+  (`T identity<T>(T x) => x`; `T?` still qualifies);
+  byte-identical edits from two mutators are generated once
+  (`return x ?? 0;`); the already-that-constant check compares
+  literal values (`return "";` gets no `''` mutant,
+  `return 0.0;` no `0` mutant).
+- Coverage collection no longer probes equivalence-proven
+  mutants (their replacements were evaluated during collection
+  and their ids written into the coverage cache). The removal
+  mode-differential test now forces fresh verdicts and asserts
+  the removal mutants were actually executed by the schemata /
+  coverage paths.
+- Example ground truth (classic, cold cache): **unchanged —
+  68 mutants, 64 killed / 3 survived / 1 CompileError, score
+  95.5%** (the example has no extension types, cascades, `??`
+  or bare-type-parameter returns, so no fix touches it).
+- pub_semver spot check (fresh copy of pub_semver 2.2.1,
+  classic): **429 mutants — 307 killed / 48 survived /
+  74 CompileError, score 86.5%**, identical in total and in
+  per-kind breakdown to the v0.8.0 trial (`ReturnValue` 66,
+  `StatementRemoval` 16, `CallRemoval` 5, `NullCoalesce` 4,
+  `NullAssertionRemoval` 21): no verdict or count moved there
+  either. (The run's wrapper was OOM-killed after the report
+  was written; the checkpointed cache held all 429 verdicts
+  and the lib/test trees verified byte-identical to the
+  pristine package.)
+- Regression: full tool suite **202/202** (185 pre-existing +
+  17 new), `dart analyze` clean, `example_plugin` 4/4.
+
 ## Layout
 
 ```
