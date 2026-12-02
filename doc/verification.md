@@ -286,8 +286,8 @@ Two items remained from the latest confirmation review of the inference-free whi
 ```
 bin/dart_mutator.dart     thin wrapper over runDartMutator (lib/src/cli.dart)
 lib/src/cli.dart          CLI (args, summaries, agent JSONL, watch mode, select-tests) as the library function runDartMutator
-lib/src/plugin.dart       batch 5: MutatorPlugin / MutatorContext / MutatorProposal (custom mutators)
-lib/src/reporter_plugin.dart  batch 5: reporter-plugin subprocess runner (stdin JSON, env, stderr relay, failure contract)
+lib/src/plugin.dart       MutatorPlugin / MutatorContext / MutatorProposal (custom mutators)
+lib/src/reporter_plugin.dart  reporter-plugin subprocess runner (stdin JSON, env, stderr relay, failure contract)
 lib/src/mutant.dart       Mutant type, statuses, sha256 helper
 lib/src/generator.dart    AST mutant generation (syntactic + type-aware), scope/AST paths, function hash + source, plugin proposal conversion
 lib/src/resolver.dart     resolved units (AnalysisContextCollection) + pre-run compile check
@@ -299,23 +299,32 @@ lib/src/gate.dart         score / threshold / baseline decision logic
 lib/src/agent.dart        agent reporter records (JSONL)
 lib/src/differ.dart       unified-diff (-U0) parsing + `git diff` runner
 lib/src/cache.dart        result cache + selected-files hash (+ kill-set completeness, case coverage data)
-lib/src/session_guard.dart  batch 6: run-session claim, per-file backups, residue recovery, liveness (+ batch 9: ephemeral generated-file tracking)
-lib/src/aggregation.dart  batch 9: aggregated test execution — opt-out detection, entrypoint generation, per-run TestAggregator
+lib/src/session_guard.dart  run-session claim, per-file backups, residue recovery, liveness, ephemeral generated-file tracking
+lib/src/aggregation.dart  aggregated test execution — opt-out detection, entrypoint generation, per-run TestAggregator
 lib/src/runner.dart       discovery, baseline, pre-check, execution (in-place + restore), report builder
 lib/src/schemata.dart     schemata/probe instrumentation (pure text transforms), eligibility, probe parsing, driver source
 lib/src/schemata_session.dart  driver compile/run machinery, safety checks, weak dry runs, per-case coverage collection
-lib/src/coverage.dart     batch 4: static test-case enumeration, coverage data model, covering plans (pure)
+lib/src/coverage.dart     static test-case enumeration, coverage data model, covering plans (pure)
 test/generator_test.dart  unit tests: generation, identity, diff, heuristic
-test/batch1_test.dart     unit tests: graph selection, gate, baseline decision, cache granularity, agent records
-test/batch2_test.dart     unit tests: flutter detection/command, ranking, matrix summary, cache completeness, typed mutators + pre-check on the example
-test/batch3_test.dart     unit tests: schemata/probe instrumentation shape, eligibility, probe eligibility, weak verdict logic, driver generation
-test/batch4_test.dart     unit tests: case enumeration, --name patterns, coverage data model + plans, case cache fields, probe type-widening fix
-test/batch5_test.dart     unit tests: proposal -> Mutant conversion + validation, reporter-plugin runner
-test/batch6_test.dart     unit tests: session guard (claim, residue restore, concurrent refusal), analyzer degradation
-test/batch9_test.dart     unit tests: entrypoint generation, opt-out detection, aggregator caching/prepare, optimization on/off differential + baseline failure
+test/test_selection_and_gates_test.dart  unit tests: graph selection, gate, baseline decision, cache granularity, agent records
+test/resolved_analysis_test.dart  unit tests: flutter detection/command, ranking, matrix summary, cache completeness, typed mutators + pre-check on the example
+test/schemata_and_weak_test.dart  unit tests: schemata/probe instrumentation shape, eligibility, probe eligibility, weak verdict logic, driver generation
+test/coverage_test.dart   unit tests: case enumeration, --name patterns, coverage data model + plans, case cache fields, probe type-widening fix
+test/plugins_test.dart    unit tests: proposal -> Mutant conversion + validation, reporter-plugin runner
+test/session_guard_test.dart  unit tests: session guard (claim, residue restore, concurrent refusal), analyzer degradation
+test/analyzer_id_stability_test.dart  unit tests: mutant identity stability across analyzer versions
+test/parallel_jobs_test.dart  unit tests: --jobs parallelism differentials
+test/test_optimization_test.dart  unit tests: entrypoint generation, opt-out detection, aggregator caching/prepare, optimization on/off differential + baseline failure
+test/accept_list_test.dart  unit tests: accepted-mutant ledger, report-time Ignored overlay
+test/checkpointing_test.dart  unit tests: incremental verdict checkpointing, crash recovery
+test/html_reporter_test.dart  unit tests: HTML reporter output
+test/removal_mutators_test.dart  unit tests: statement/call removal and return-value mutators
+test/null_aware_mutators_test.dart  unit tests: null-aware, null-coalesce, await and null-assertion mutators
+test/null_coalesce_modes_test.dart  unit tests: ?? operand-swap routing across classic / schemata / weak / coverage modes
+test/equivalence_skip_test.dart  unit tests: type-proven equivalence skips
 example/                  demo target package (see below)
-example_plugin/           batch 5 demos: integer-literal mutator plugin + composed entrypoint, survivors reporter plugin (own package, own tests)
-example_flutter/          batch 6 demo: Flutter target (logic class + widget, plain + widget tests) for real-SDK verification
+example_plugin/           demos: integer-literal mutator plugin + composed entrypoint, survivors reporter plugin (own package, own tests)
+example_flutter/          demo: Flutter target (logic class + widget, plain + widget tests) for real-SDK verification
 ```
 
 ## Demo: `example/`
