@@ -6,6 +6,7 @@ import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/source/line_info.dart';
 import 'package:path/path.dart' as p;
 
+import 'accept.dart';
 import 'aggregation.dart';
 import 'cache.dart';
 import 'coverage.dart';
@@ -92,6 +93,23 @@ class MutantResult {
   /// Hash of the covering unit set for case-granular verdicts;
   /// keys Survived reuse (see [CacheEntry.coveringSetHash]).
   final String? coveringSetHash;
+
+  /// Accept-list overlay (batch 10): when this mutant's id is in
+  /// the target's ledger, the runner sets [acceptedReason] and
+  /// [verdictStatus] (the verdict the run actually produced) and
+  /// rewrites [status] to [MutantStatus.ignored] for reporting and
+  /// scoring. The verdict cache always stores the real verdict —
+  /// the overlay is applied to the in-memory results only, after
+  /// the cache has been saved.
+  String? acceptedReason;
+  MutantStatus? verdictStatus;
+
+  /// Whether the accept-list overlay applies to this result.
+  bool get accepted => acceptedReason != null;
+
+  /// The status that decides survivor listings: the real verdict
+  /// for an accepted mutant, [status] otherwise.
+  MutantStatus get effectiveStatus => verdictStatus ?? status;
 }
 
 /// Counters for a `--schemata` run, accumulated by the runner.
@@ -223,8 +241,16 @@ class RunSummary {
       this.weakStats,
       this.coverageStats,
       this.caseMatrixSummary,
-      this.caseKillsByTest});
+      this.caseKillsByTest,
+      this.staleAcceptances = const []});
   final List<MutantResult> results;
+
+  /// Ledger entries whose mutant id was not among the mutants
+  /// this run generated (batch 10). Only computed for runs that
+  /// cover the whole target (no `--since` filter): a subset run
+  /// cannot judge an entry stale. Reported as a warning, never a
+  /// failure, so users can prune dead entries.
+  final List<AcceptedEntry> staleAcceptances;
 
   /// Schemata counters, present only for `--schemata` runs.
   final SchemataStats? schemataStats;
@@ -255,6 +281,11 @@ class RunSummary {
       results.where((r) => r.status == MutantStatus.survived).length;
   int get compileError =>
       results.where((r) => r.status == MutantStatus.compileError).length;
+
+  /// Mutants reported as Ignored by the accept-list overlay
+  /// (batch 10): excluded from the score and the threshold gate.
+  int get ignored =>
+      results.where((r) => r.status == MutantStatus.ignored).length;
   int get reused => results.where((r) => r.reused).length;
 
   /// Mutants whose verdict came from the pre-run compile check; they
@@ -499,6 +530,9 @@ Future<RunSummary> _run(
   required void Function(String message)? log,
 }) async {
   final cache = await ResultCache.load(targetDir);
+  // Accept list (batch 10): loaded once per run; applied as a
+  // report-time overlay after all verdicts are in (see below).
+  final ledger = await AcceptLedger.load(targetDir);
   final graph = await buildImportGraph(targetDir);
   final diff = since == null ? null : await gitDiffSince(targetDir, since);
   final preChecker = resolved == null ? null : PreChecker(resolved);
@@ -716,6 +750,13 @@ Future<RunSummary> _run(
         coveringSetHash: result.coveringSetHash,
       );
       executedResults[result.mutant] = result;
+      // Batch 10: persist verdicts incrementally (throttled,
+      // atomic), so a run killed from here on loses only the last
+      // couple of seconds of verdicts, not everything it computed.
+      // record() is the runner's only sequential store point, so
+      // checkpoint saves never race (see ResultCache).
+      cache.checkpoint(
+          onError: (m) => log?.call('  cache checkpoint failed: $m'));
       log?.call('  ${result.mutant.file}:${result.mutant.line} '
           '${result.mutant.mutatorName} ${result.mutant.original} -> '
           '${result.mutant.replacement}: ${result.status.reportName}'
@@ -1219,6 +1260,34 @@ Future<RunSummary> _run(
         executedResults[mutant]!,
   ];
 
+  // Accept-list overlay (batch 10): accepted mutants keep the
+  // verdict they executed (or reused) — the cache above already
+  // stored it — but are reported as Ignored with their ledger
+  // reason and drop out of the score and the threshold gate.
+  // Because this is applied to the finished results only, editing
+  // the ledger never invalidates a cached verdict.
+  var staleAcceptances = const <AcceptedEntry>[];
+  if (ledger.isNotEmpty) {
+    for (final r in results) {
+      final entry = ledger[r.mutant.id];
+      if (entry != null) {
+        r.verdictStatus = r.status;
+        r.status = MutantStatus.ignored;
+        r.acceptedReason = entry.reason;
+      }
+    }
+    if (since == null) {
+      // A whole-target run can judge staleness: any ledger id it
+      // did not generate belongs to a mutant that no longer
+      // exists. A --since run sees only a subset and skips this.
+      final generated = all.map((m) => m.id).toSet();
+      staleAcceptances = [
+        for (final e in ledger.entries)
+          if (!generated.contains(e.id)) e,
+      ];
+    }
+  }
+
   MatrixSummary? matrixSummary;
   Map<String, Set<String>>? killsByTest;
   MatrixSummary? caseMatrixSummary;
@@ -1261,7 +1330,39 @@ Future<RunSummary> _run(
     coverageStats: useCoverage ? coverageStats : null,
     caseMatrixSummary: caseMatrixSummary,
     caseKillsByTest: caseKillsByTest,
+    staleAcceptances: staleAcceptances,
   );
+}
+
+/// Generates every mutant of [targetDir] without executing
+/// anything (no baseline, no test runs, no cache writes). Used by
+/// the `accept` subcommand to validate that a mutant id exists
+/// before recording it in the ledger. Generation mirrors a real
+/// run's: resolved types when available, syntactic fallback
+/// otherwise, plus any composed [plugins].
+Future<List<Mutant>> generateTargetMutants(
+  String targetDir, {
+  List<MutatorPlugin> plugins = const [],
+  void Function(String message)? log,
+}) async {
+  final libFiles = await discoverLibFiles(targetDir);
+  final graph = await buildImportGraph(targetDir);
+  ResolvedTarget? resolved;
+  if (libFiles.isNotEmpty) {
+    resolved =
+        await ResolvedTarget.tryCreate(targetDir, probeFile: libFiles.first);
+  }
+  try {
+    final all = <Mutant>[];
+    for (final rel in libFiles) {
+      final source = await File(p.join(targetDir, rel)).readAsString();
+      all.addAll(await _generateForFile(
+          resolved, rel, source, plugins, graph.packageName, log));
+    }
+    return all;
+  } finally {
+    resolved?.dispose();
+  }
 }
 
 /// Generates mutants for one lib file, preferring the resolved unit
@@ -1619,7 +1720,11 @@ Map<String, Object?> buildReport(
             'status': r.status.reportName,
             'duration': r.durationMs,
             if (r.origin != 'classic') 'origin': r.origin,
-            if (r.statusReason != null)
+            // An accepted mutant reports its ledger reason as the
+            // status reason (batch 10), ahead of any verdict reason.
+            if (r.acceptedReason != null)
+              'statusReason': r.acceptedReason
+            else if (r.statusReason != null)
               'statusReason': r.statusReason
             else if (r.reused)
               'statusReason': 'reused from cache',

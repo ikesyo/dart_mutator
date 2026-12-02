@@ -1,6 +1,7 @@
 /// Diff-driven mutation testing for Dart.
 library;
 
+export 'src/accept.dart';
 export 'src/aggregation.dart';
 export 'src/agent.dart';
 export 'src/cache.dart';
@@ -10,6 +11,7 @@ export 'src/differ.dart';
 export 'src/gate.dart';
 export 'src/generator.dart';
 export 'src/graph.dart';
+export 'src/html_report.dart';
 export 'src/matrix.dart';
 export 'src/mutant.dart';
 export 'src/plugin.dart';

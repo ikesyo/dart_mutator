@@ -6,9 +6,12 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:watcher/watcher.dart';
 
+import 'accept.dart';
 import 'aggregation.dart';
 import 'agent.dart';
 import 'gate.dart';
+import 'html_report.dart';
+import 'mutant.dart';
 import 'plugin.dart';
 import 'reporter_plugin.dart';
 import 'runner.dart';
@@ -36,6 +39,9 @@ Future<int> runDartMutator(
   if (args.isNotEmpty && args.first == 'select-tests') {
     return _selectTests(args.sublist(1));
   }
+  if (args.isNotEmpty && args.first == 'accept') {
+    return _accept(args.sublist(1), plugins: plugins);
+  }
   final opts = _Options()..plugins = plugins;
   for (var i = 0; i < args.length; i++) {
     switch (args[i]) {
@@ -61,12 +67,16 @@ Future<int> runDartMutator(
         opts.noBaseline = true;
       case '--reporter':
         final value = args[++i];
-        if (value != 'agent') {
-          stderr.writeln('unknown reporter: $value (supported: agent)');
+        if (value == 'agent') {
+          opts.reporterAgent = true;
+        } else if (value == 'html') {
+          opts.reporterHtml = true;
+        } else {
+          stderr.writeln(
+              'unknown reporter: $value (supported: agent, html)');
           _usage();
           return 2;
         }
-        opts.reporterAgent = true;
       case '--reporter-plugin':
         opts.reporterPlugins.add(args[++i]);
       case '--kill-matrix':
@@ -168,6 +178,8 @@ Future<int> runDartMutator(
 void _usage() {
   stderr.writeln('Usage: dart_mutator [options] [target-dir]');
   stderr.writeln('       dart_mutator select-tests [options] [target-dir]');
+  stderr.writeln('       dart_mutator accept [target-dir] <mutant-id> '
+      '--reason "<text>"');
   stderr.writeln(
       '  --dir <dir>          target package (default: positional or .)');
   stderr.writeln(
@@ -182,6 +194,10 @@ void _usage() {
   stderr.writeln(
       '  --reporter agent     emit survivor records as JSONL on stdout '
       '(summary/logs go to stderr)');
+  stderr.writeln(
+      '  --reporter html      also write a single-file HTML report '
+      'next to the JSON report (mutation-testing-elements; needs '
+      'network access to view)');
   stderr.writeln(
       '  --reporter-plugin <command>  after the run, execute <command> '
       'via the shell and feed it the JSON report on stdin (may be '
@@ -225,6 +241,10 @@ void _usage() {
       '(debounced, cache-reusing) until SIGINT');
   stderr.writeln('  --report <path>      JSON report path '
       '(default: <target>/reports/mutation/mutation.json)');
+  stderr.writeln('accept: record <mutant-id> in the target\'s accept '
+      'list (${AcceptLedger.fileName}) with --reason "<text>" '
+      '(required); accepted mutants still run but are reported as '
+      'Ignored and excluded from the score and the threshold gate.');
   stderr.writeln('select-tests options:');
   stderr
       .writeln('  --since <ref>        rank tests for the changes since <ref> '
@@ -246,6 +266,7 @@ class _Options {
   var force = false;
   var noBaseline = false;
   var reporterAgent = false;
+  var reporterHtml = false;
   var watch = false;
   var killMatrix = false;
   var schemata = false;
@@ -286,6 +307,9 @@ Future<int> _runOnce(String target, _Options opts) async {
       plugins: opts.plugins,
       log: (m) => stderr.writeln(m),
     );
+  } on AcceptLedgerException catch (e) {
+    stderr.writeln('dart_mutator: $e');
+    return 2;
   } on BaselineFailure catch (e) {
     stderr.writeln('BASELINE FAILED: the unmutated tests do not pass, '
         'so mutation verdicts would be meaningless. Aborting without '
@@ -302,9 +326,18 @@ Future<int> _runOnce(String target, _Options opts) async {
   final reportFile = File(opts.reportPath ??
       p.join(target, 'reports', 'mutation', 'mutation.json'));
   await reportFile.parent.create(recursive: true);
-  final reportJson = const JsonEncoder.withIndent('  ')
-      .convert(buildReport(target, summary, sources));
+  final report = buildReport(target, summary, sources);
+  final reportJson = const JsonEncoder.withIndent('  ').convert(report);
   await reportFile.writeAsString(reportJson);
+
+  // HTML report (batch 10): the same report document, inlined
+  // into a single page rendered by mutation-testing-elements.
+  File? htmlReportFile;
+  if (opts.reporterHtml) {
+    htmlReportFile = File(htmlReportPathFor(reportFile.path));
+    await htmlReportFile.writeAsString(
+        buildHtmlReport(report, title: p.basename(target)));
+  }
 
   final score = summary.scorePercent;
   final gateFailed = thresholdGateFailed(score, opts.thresholdBreak);
@@ -316,11 +349,22 @@ Future<int> _runOnce(String target, _Options opts) async {
     }
     print(jsonEncode(buildAgentSummaryRecord(summary)));
     stderr.writeln('Report: ${reportFile.path}');
+    if (htmlReportFile != null) {
+      stderr.writeln('HTML report: ${htmlReportFile.path}');
+    }
+    for (final stale in summary.staleAcceptances) {
+      stderr.writeln('stale accept-list entry (mutant no longer '
+          'generated): ${stale.id}');
+    }
   } else {
     print('Mutation testing: ${summary.total} mutant(s)');
     print('  killed:       ${summary.killed}');
     print('  survived:     ${summary.survived}');
     print('  compileError: ${summary.compileError}');
+    if (summary.ignored > 0) {
+      print('  ignored:      ${summary.ignored} (accepted via '
+          '${AcceptLedger.fileName}; excluded from the score)');
+    }
     print('  reused:       ${summary.reused}');
     print('  executed:     ${summary.executed}');
     if (summary.prechecked > 0) {
@@ -404,18 +448,33 @@ Future<int> _runOnce(String target, _Options opts) async {
       print('  threshold:    break ${opts.thresholdBreak}% -> '
           '${gateFailed ? 'FAIL (quality gate)' : 'PASS'}');
     }
-    final survivors =
-        summary.results.where((r) => r.status.name == 'survived').toList();
+    // Accepted survivors stay listed here (marked, with their
+    // ledger reason): they are the known-equivalent mutants a
+    // reader most wants to be able to audit.
+    final survivors = summary.results
+        .where((r) => r.effectiveStatus == MutantStatus.survived)
+        .toList();
     if (survivors.isNotEmpty) {
       print('Survivors:');
       for (final r in survivors) {
         print('  - ${r.mutant.file}:${r.mutant.line} ${r.mutant.mutatorName} '
             '${r.mutant.original} -> ${r.mutant.replacement}'
             '${(r.origin == 'weak' || r.origin == 'coverage') && r.statusReason != null ? ' [${r.statusReason}]' : ''}'
+            '${r.accepted ? ' [accepted: ${r.acceptedReason}]' : ''}'
             '${r.reused ? ' (reused)' : ''}');
       }
     }
+    if (summary.staleAcceptances.isNotEmpty) {
+      print('Stale accept-list entries (mutant no longer generated; '
+          'prune them from ${AcceptLedger.fileName}):');
+      for (final stale in summary.staleAcceptances) {
+        print('  - ${stale.id} (reason: ${stale.reason})');
+      }
+    }
     print('Report: ${reportFile.path}');
+    if (htmlReportFile != null) {
+      print('HTML report: ${htmlReportFile.path}');
+    }
   }
   if (gateFailed) {
     stderr.writeln('QUALITY GATE FAILED: mutation score '
@@ -616,4 +675,81 @@ Future<int> _selectTests(List<String> args) async {
     }
   }
   return 0;
+}
+
+/// `accept` subcommand (batch 10): records a mutant in the
+/// target's accept list (`dart_mutator.accepted.json`) so future
+/// runs report it as Ignored — excluded from the score and the
+/// threshold gate — with the recorded reason.
+///
+/// Usage: `dart_mutator accept [target] MUTANT_ID --reason
+/// "REASON"`. The id is validated against the mutants the target
+/// actually generates; an unknown id is an error and leaves the
+/// ledger untouched.
+Future<int> _accept(List<String> args,
+    {required List<MutatorPlugin> plugins}) async {
+  String? dir;
+  String? reason;
+  final positional = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    switch (args[i]) {
+      case '--dir':
+        dir = args[++i];
+      case '--reason':
+        reason = args[++i];
+      case '-h':
+      case '--help':
+        _usage();
+        return 0;
+      default:
+        if (args[i].startsWith('--')) {
+          stderr.writeln('unknown option: ${args[i]}');
+          _usage();
+          return 2;
+        }
+        positional.add(args[i]);
+    }
+  }
+  if (reason == null) {
+    stderr.writeln('accept requires --reason "<text>"');
+    _usage();
+    return 2;
+  }
+  if (positional.length != 2) {
+    stderr.writeln('accept requires a target directory and a mutant id');
+    _usage();
+    return 2;
+  }
+  final target = p.absolute(dir ?? positional[0]);
+  final id = positional[1];
+  if (!await Directory(target).exists()) {
+    stderr.writeln('target not found: $target');
+    return 2;
+  }
+  // accept never mutates sources, but recovering a killed run's
+  // residue here too means any dart_mutator invocation heals the
+  // target (a live owner's marker is left alone).
+  await SessionGuard.recoverResidue(target,
+      warn: (m) => stderr.writeln(m));
+  try {
+    final ledger = await AcceptLedger.load(target);
+    final mutants = await generateTargetMutants(target,
+        plugins: plugins, log: (m) => stderr.writeln(m));
+    if (!mutants.any((m) => m.id == id)) {
+      stderr.writeln('unknown mutant id: $id '
+          '(not generated for target $target)');
+      return 1;
+    }
+    final updating = ledger.contains(id);
+    ledger.upsert(id, reason);
+    await ledger.save();
+    print('${updating ? 'updated' : 'accepted'}: $id');
+    print('ledger: ${ledger.file.path} '
+        '(${ledger.entries.length} entr'
+        '${ledger.entries.length == 1 ? 'y' : 'ies'})');
+    return 0;
+  } on AcceptLedgerException catch (e) {
+    stderr.writeln('dart_mutator: $e');
+    return 2;
+  }
 }

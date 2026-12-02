@@ -106,14 +106,44 @@ class CacheEntry {
       value is List ? value.whereType<String>().toList() : const [];
 }
 
+/// Writes [contents] to [file] atomically: the bytes go to a
+/// sibling temp file first and are then renamed over [file], so a
+/// process killed mid-write can never leave a torn file behind —
+/// readers see either the old complete contents or the new ones.
+Future<void> atomicWriteString(File file, String contents) async {
+  await file.parent.create(recursive: true);
+  final tmp = File('${file.path}.tmp');
+  await tmp.writeAsString(contents, flush: true);
+  await tmp.rename(file.path);
+}
+
 /// JSON cache at `<target>/.dart_mutator/cache.json`, keyed by mutant id.
 ///
 /// An entry is reusable only when both the cached function hash and the
 /// cached hash of the mutant's selected test files match the current
 /// ones (see runner).
 class ResultCache {
-  ResultCache(this.file);
+  ResultCache(this.file,
+      {this.checkpointInterval = defaultCheckpointInterval})
+      : _lastCheckpointAt = DateTime.now();
+
+  /// Default minimum wall time between checkpoint saves (batch 10):
+  /// verdicts recorded during a run are persisted incrementally, so
+  /// a killed run loses at most a few seconds of verdicts instead
+  /// of everything it computed.
+  static const defaultCheckpointInterval = Duration(seconds: 2);
+
   final File file;
+
+  /// Minimum wall time between [checkpoint] saves.
+  final Duration checkpointInterval;
+  DateTime _lastCheckpointAt;
+
+  /// Serialises saves: a checkpoint save and the final save never
+  /// write concurrently (batch 8's single-writer discipline — the
+  /// runner's sequential `record()` is the only store point, and
+  /// saves queue up here behind one another).
+  Future<void> _saveQueue = Future<void>.value();
   final entries = <String, CacheEntry>{};
 
   /// Batch 4 case-coverage data, keyed `'<libFile>|<testFile>'`.
@@ -218,7 +248,18 @@ class ResultCache {
     );
   }
 
-  Future<void> save() async {
+  /// Saves the cache atomically (temp file + rename). Saves are
+  /// serialised through a queue, so a [checkpoint] save still in
+  /// flight and the final save can never interleave writes.
+  Future<void> save() {
+    final queued = _saveQueue.then((_) => _saveNow());
+    // A failed save must not poison the queue for later saves; the
+    // caller of *this* save still sees the error.
+    _saveQueue = queued.catchError((_) {});
+    return queued;
+  }
+
+  Future<void> _saveNow() async {
     await file.parent.create(recursive: true);
     final data = {
       'version': 3,
@@ -230,7 +271,24 @@ class ResultCache {
           for (final e in coverage.entries) e.key: e.value.toJson(),
         },
     };
-    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
+    await atomicWriteString(
+        file, const JsonEncoder.withIndent('  ').convert(data));
+  }
+
+  /// Incremental verdict checkpointing (batch 10): persists the
+  /// verdicts recorded so far, at most once per [checkpointInterval]
+  /// of wall time. Fire-and-forget by design — the runner's
+  /// sequential `record()` calls this after each store, and the
+  /// final [save] at the end of the run flushes everything
+  /// regardless. A failure is reported through [onError] and never
+  /// interrupts the run.
+  void checkpoint({void Function(String message)? onError}) {
+    final now = DateTime.now();
+    if (now.difference(_lastCheckpointAt) < checkpointInterval) return;
+    _lastCheckpointAt = now;
+    save().catchError((Object e) {
+      onError?.call('checkpoint save failed: $e');
+    });
   }
 }
 

@@ -3,18 +3,20 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 /// Status of a mutant after a test run (mutation-testing-elements names).
-enum MutantStatus { killed, survived, compileError }
+enum MutantStatus { killed, survived, compileError, ignored }
 
 extension MutantStatusName on MutantStatus {
   String get reportName => switch (this) {
         MutantStatus.killed => 'Killed',
         MutantStatus.survived => 'Survived',
         MutantStatus.compileError => 'CompileError',
+        MutantStatus.ignored => 'Ignored',
       };
   static MutantStatus fromReportName(String name) => switch (name) {
         'Killed' => MutantStatus.killed,
         'Survived' => MutantStatus.survived,
         'CompileError' => MutantStatus.compileError,
+        'Ignored' => MutantStatus.ignored,
         _ => throw ArgumentError('unknown status $name'),
       };
 }

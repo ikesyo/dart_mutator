@@ -29,10 +29,30 @@ import 'runner.dart';
       _ => ('strengthen-assertion', 'strengthen an assertion'),
     };
 
-/// One JSON record (for JSONL output) per SURVIVED mutant in [summary].
+/// One JSON record (for JSONL output) per SURVIVED mutant in
+/// [summary], plus one `ignored` record per accepted mutant
+/// (batch 10) carrying its status and ledger reason, so an agent
+/// can tell a known-accepted mutant from a new survivor.
 List<Map<String, Object?>> buildAgentRecords(RunSummary summary) {
   final records = <Map<String, Object?>>[];
   for (final r in summary.results) {
+    if (r.accepted) {
+      records.add({
+        'type': 'ignored',
+        'status': r.status.reportName,
+        'reason': r.acceptedReason,
+        'verdict': r.verdictStatus?.reportName,
+        'id': r.mutant.id,
+        'file': r.mutant.file,
+        'line': r.mutant.line,
+        'mutator': r.mutant.mutatorName,
+        'original': r.mutant.original,
+        'replacement': r.mutant.replacement,
+        'function': r.mutant.functionName,
+        'tests': r.coveredBy,
+      });
+      continue;
+    }
     if (r.status != MutantStatus.survived) continue;
     final (fix, fixHint) = fixHintFor(r.mutant.mutatorName);
     records.add({
@@ -66,6 +86,7 @@ Map<String, Object?> buildAgentSummaryRecord(RunSummary summary) => {
       'killed': summary.killed,
       'survived': summary.survived,
       'compileError': summary.compileError,
+      'ignored': summary.ignored,
       'reused': summary.reused,
       'executed': summary.executed,
       'prechecked': summary.prechecked,
