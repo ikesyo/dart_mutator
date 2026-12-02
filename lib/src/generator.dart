@@ -607,6 +607,25 @@ void _nullCoalesceMutants(
 /// those, static-type identity with the whole expression (the
 /// first check) settles the question.
 ///
+/// Two of the safe shapes carry a further condition, because
+/// generic instantiation is context-driven even for them:
+///
+/// - An invocation whose type arguments were *inferred* can
+///   have received them from the `??` context: in
+///   `(xs ?? one(1))` with `List<num>? xs` and
+///   `List<T> one<T>(T x)`, the fallback infers `T = num` from
+///   the left operand, while the standalone replacement
+///   `one(1)` infers `T = int` from its argument — the two
+///   dispatch member lookups differently. Type arguments
+///   spelled in the source fix the instantiation, and a
+///   non-generic callee has none to infer; both stay eligible
+///   (see [_infersTypeArguments]).
+/// - An identifier or member access denoting a generic
+///   function or method is a tear-off, and instantiating a
+///   generic function is likewise driven by the context it is
+///   used in (see [_declaresTypeParameters]). Variables,
+///   getters and non-generic functions/methods stay eligible.
+///
 /// Everything else is flagged: all literals (their types are
 /// context-sensitive — an integer literal the `??` coerced to
 /// `double` is an `int` again standalone, a collection literal
@@ -618,14 +637,71 @@ void _nullCoalesceMutants(
 bool _isTypeChangingOperand(DartType? wholeType, Expression operand) {
   if (!_sameStaticType(wholeType, operand.staticType)) return true;
   final unwrapped = _unwrapParentheses(operand);
-  return unwrapped is! SimpleIdentifier &&
-      unwrapped is! PrefixedIdentifier &&
-      unwrapped is! PropertyAccess &&
-      unwrapped is! MethodInvocation &&
-      unwrapped is! FunctionExpressionInvocation &&
-      unwrapped is! IndexExpression &&
+  if (unwrapped is Identifier) {
+    return _declaresTypeParameters(unwrapped.element);
+  }
+  if (unwrapped is PropertyAccess) {
+    return _declaresTypeParameters(unwrapped.propertyName.element);
+  }
+  if (unwrapped is InvocationExpression) {
+    return _infersTypeArguments(unwrapped);
+  }
+  return unwrapped is! IndexExpression &&
       unwrapped is! ThisExpression &&
       unwrapped is! SuperExpression;
+}
+
+/// Whether [element] declares its own type parameters — a
+/// generic function or method (top-level, local, instance or
+/// extension). When such an element is referenced as a value
+/// (a tear-off), the context it is used in drives its
+/// instantiation: inside a `??` operand the combined type can
+/// fix the type arguments, while the standalone replacement is
+/// instantiated from whatever context the `??` itself sat in,
+/// so the type the operand has inside the original expression
+/// proves nothing about the replacement. (A tear-off the
+/// analyzer instantiates at the site is wrapped in a
+/// FunctionReference node, which is not a whitelisted shape and
+/// is flagged by shape alone; a plain identifier or member
+/// tear-off is what reaches this check.) Variables, getters,
+/// setters and non-generic functions/methods declare no type
+/// parameters and stay eligible.
+bool _declaresTypeParameters(Element? element) =>
+    element is ExecutableElement && element.typeParameters.isNotEmpty;
+
+/// Whether [invocation] can have received its type arguments
+/// by inference from its context — the `??`'s combined type
+/// included — rather than from the source. Type arguments
+/// spelled in the source settle the question. Otherwise the
+/// invocation is inference-driven when the resolved AST records
+/// actual type arguments for it (they were inferred, there
+/// being none spelled): that covers generic functions and
+/// methods directly, and calls through a value of generic
+/// function type, whose element declares no type parameters of
+/// its own. A callee-producing invocation is followed through:
+/// in `makeFn()(1)` the outer call's result type comes from
+/// the inner invocation's inference, which the context steers
+/// the same way.
+bool _infersTypeArguments(InvocationExpression invocation) {
+  if (invocation.typeArguments != null) return false;
+  final inferred = invocation.typeArgumentTypes;
+  if (inferred != null && inferred.isNotEmpty) return true;
+  if (invocation is MethodInvocation) {
+    return _declaresTypeParameters(invocation.methodName.element);
+  }
+  if (invocation is FunctionExpressionInvocation) {
+    final function = _unwrapParentheses(invocation.function);
+    if (function is InvocationExpression) {
+      return _infersTypeArguments(function);
+    }
+    if (function is Identifier) {
+      return _declaresTypeParameters(function.element);
+    }
+    if (function is PropertyAccess) {
+      return _declaresTypeParameters(function.propertyName.element);
+    }
+  }
+  return false;
 }
 
 /// [expression] with any parentheses around it removed:
