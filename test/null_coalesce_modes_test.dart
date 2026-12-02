@@ -10,7 +10,10 @@ import 'package:test/test.dart';
 /// is not an intrinsically-typed shape — a literal, a
 /// conditional, any composite whose type contextual typing can
 /// rewrite — or its generic instantiation was inferred, as a
-/// generic invocation's type arguments can be): schemata and
+/// generic invocation's type arguments can be) and for swaps
+/// whose discarded operand may change observable state (an
+/// increment, an assignment, an invocation the purity analysis
+/// cannot prove pure): schemata and
 /// weak probing observe values through
 /// the original expression's static type, so these mutants are
 /// judged by the classic path in every mode — a schemata
@@ -70,6 +73,14 @@ extension ListIntOk on List<int> {
 
 bool checkGeneric(List<num>? xs) => (xs ?? oneList(1)).ok;
 
+int _counter = 0;
+
+void resetCounter() {
+  _counter = 0;
+}
+
+int checkIncrement() => ++_counter ?? _counter;
+
 num pick(num? a, num b) => a ?? b;
 ''');
       await write('test/dispatch_test.dart', '''
@@ -89,6 +100,10 @@ void main() {
   });
   test('checkGeneric is true', () {
     expect(checkGeneric([9]), isTrue);
+  });
+  test('checkIncrement counts once', () {
+    resetCounter();
+    expect(checkIncrement(), 1);
   });
   test('pick keeps the left operand\\'s runtime type', () {
     expect(pick(1, 1.0), isA<int>());
@@ -197,6 +212,33 @@ void main() {
           reason: 'a generic invocation with inferred type '
               'arguments is classic-only');
       expect(genericKeepRight.reused, isFalse);
+      // The discarded-operand form routes the same way:
+      // keep-right for `++_counter ?? _counter` keeps an
+      // identifier whose static type is the whole
+      // expression's, so the type whitelist passes it — but
+      // the discarded `++_counter` changes the very state the
+      // kept identifier reads. The classic mutant never
+      // increments: after the test's reset it reads 0, not 1,
+      // and is Killed. A weak probe evaluates the original
+      // first — the increment runs — and then reads the kept
+      // identifier in that polluted state, calls the values
+      // equal, and would decide the mutant Survived without a
+      // run; the purity predicate admits prefix expressions,
+      // so only the routing scan for ++/-- catches this. (The
+      // reviewer's assignment-shaped variant,
+      // `(probe(xs = <int>[1]) ?? xs)`, is pinned at
+      // generation level in null_aware_mutators_test.dart.)
+      expect(coalesce(classic, 'checkIncrement', '_counter').status,
+          MutantStatus.killed);
+      final incrementKeepRight =
+          coalesce(schemata, 'checkIncrement', '_counter');
+      expect(incrementKeepRight.status, MutantStatus.killed,
+          reason: 'schemata must agree with classic on the '
+              'increment keep-right');
+      expect(incrementKeepRight.origin, 'classic',
+          reason: 'a swap discarding a state-changing operand '
+              'is classic-only');
+      expect(incrementKeepRight.reused, isFalse);
       final classicById = {
         for (final r in classic.results) r.mutant.id: r.status
       };
@@ -218,6 +260,19 @@ void main() {
       expect(keepRight.origin, 'classic',
           reason: 'infected by runtime type: judged by a real run, '
               'not decided by the probe');
+      // The increment keep-right is never probed at all: its
+      // discarded operand increments the state its kept
+      // operand reads, so the probe's comparison would run in
+      // state the classic mutant never creates. Classic
+      // judges it — Killed, as above — where an unrouted
+      // probe would have decided it Survived from the
+      // incremented counter.
+      final incrementWeak =
+          coalesce(weak, 'checkIncrement', '_counter');
+      expect(incrementWeak.status, MutantStatus.killed);
+      expect(incrementWeak.origin, 'classic',
+          reason: 'a swap discarding a state-changing operand '
+              'is classic-only in weak mode too');
     });
   });
 

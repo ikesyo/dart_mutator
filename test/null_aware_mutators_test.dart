@@ -146,6 +146,32 @@ List<T> Function<T>(T) coalesceGenericTearOff(
 List<T> Function<T>(T) coalesceGenericMethodTearOff(
         List<T> Function<T>(T)? f) =>
     f ?? GenericBox().make;
+
+int _coalesceCounter = 0;
+
+int counted() {
+  _coalesceCounter++;
+  return 0;
+}
+
+int coalesceDiscardRight(int a) => a ?? counted();
+
+List<int>? probeAssign(List<int> value) => value;
+
+extension ListNumPromotedOk on List<num> {
+  bool get promotedOk => false;
+}
+
+extension ListIntPromotedOk on List<int> {
+  bool get promotedOk => true;
+}
+
+bool coalescePromoted(List<num> xs) =>
+    (probeAssign(xs = <int>[1]) ?? xs).promotedOk;
+
+int Function() makeClosure<T>(T value) => () => 0;
+
+int coalesceCalleeCall(int? fallback) => fallback ?? makeClosure(1)();
 ''';
 
   late List<Mutant> resolved;
@@ -534,6 +560,66 @@ List<T> Function<T>(T) coalesceGenericMethodTearOff(
       expect(methodKeepRight.typeChangingOperand, isTrue);
       expect(schemataEligible(methodKeepRight), isFalse);
       expect(weakEligible(methodKeepRight), isFalse);
+    });
+
+    test('a swap whose discarded operand may change state '
+        'counts as type-changing, in both directions', () {
+      // Keep-left discards the right operand. `counted()` is an
+      // invocation the purity analysis cannot prove pure, so
+      // judging the swap through schemata or a probe — which
+      // evaluate the original expression too — would run a call
+      // the classic replacement drops.
+      final discardRight = byKind('coalesceDiscardRight', 'NullCoalesce');
+      expect(discardRight, hasLength(2));
+      final keepLeft =
+          discardRight.singleWhere((m) => m.replacement == 'a');
+      expect(keepLeft.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepLeft), isFalse);
+      expect(weakEligible(keepLeft), isFalse);
+      // Keep-right in the same expression discards only the
+      // identifier `a`: the kept invocation is intrinsically
+      // typed and stays eligible.
+      final keepRight =
+          discardRight.singleWhere((m) => m.replacement == 'counted()');
+      expect(keepRight.typeChangingOperand, isFalse);
+      expect(schemataEligible(keepRight), isTrue);
+
+      // The reviewer's promotion case, keep-right direction:
+      // the discarded left operand is an invocation containing
+      // an assignment (`xs = <int>[1]`), which the purity
+      // analysis cannot prove pure, so the swap routes classic
+      // whatever the type whitelist says about the kept `xs`.
+      // (The assignment does not in fact promote `xs` on this
+      // SDK — the ?? still reads List<num> — so the dispatch
+      // divergence the review describes does not arise here;
+      // the routing is pinned regardless, and the end-to-end
+      // divergence is exercised through the increment variant
+      // in null_coalesce_modes_test.dart, whose discarded
+      // operand changes state the purity predicate admits.)
+      final promoted = byKind('coalescePromoted', 'NullCoalesce');
+      expect(promoted, hasLength(2));
+      final promotedKeepRight =
+          promoted.singleWhere((m) => m.replacement == 'xs');
+      expect(promotedKeepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(promotedKeepRight), isFalse);
+      expect(weakEligible(promotedKeepRight), isFalse);
+    });
+
+    test('a non-generic outer call through a generic callee '
+        'stays eligible: only root inference counts', () {
+      // `makeClosure(1)()` — the inner call infers T = int,
+      // but that inference is the inner expression's own: its
+      // position as the outer call's function is identical
+      // inside the ?? and in the standalone replacement, so
+      // the ?? context cannot have steered it. The outer call
+      // itself is not generic (its result is int for every T),
+      // so the operand's type is intrinsic after all.
+      final mutants = byKind('coalesceCalleeCall', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight = mutants
+          .singleWhere((m) => m.replacement == 'makeClosure(1)()');
+      expect(keepRight.typeChangingOperand, isFalse);
+      expect(schemataEligible(keepRight), isTrue);
     });
 
     test('syntactic generation proves no type identity either', () {
