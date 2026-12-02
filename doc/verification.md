@@ -684,6 +684,83 @@ test):
 - Regression: full tool suite **202/202** (185 pre-existing +
   17 new), `dart analyze` clean, `example_plugin` 4/4.
 
+### 2026-12-02 (v0.8.0 re-review fixes, Dart SDK 3.13.3, the development machine)
+
+Second-round soundness fixes, from a re-review of the review
+fixes above (4 high / 3 medium findings, all confirmed and
+fixed, each with a regression test):
+
+- The verdict cache now carries a **judging-semantics
+  version**: verdicts recorded under older judging rules were
+  reused after an upgrade because mutant ids do not change
+  when the rules do (an old weak `Survived` for `pick(1, 1.0)`
+  could still be returned by a classic run, and reused as a
+  complete kill set by `--kill-matrix`). Caches written under
+  a different (or no) version load with their verdicts
+  discarded, and the discard is logged; the bump discipline is
+  recorded on the constant and in the mutators guide.
+- **Type-changing `??` detection generalised**: a kept operand
+  is flagged when its static type is not identical to the
+  whole expression's, *or* when it is — under any parentheses —
+  a collection or function literal (their types are
+  context-derived: `(xs ?? []).runtimeType` is `List<int>` in
+  place, `List<dynamic>` standalone), *or* when it is a coerced
+  integer literal, now also under parentheses
+  (`(1.0 ?? (2)).ok` routes to the classic path in schemata,
+  asserted end-to-end on the reviewer's dispatch fixture).
+- The **weak probe** counts a signed-zero difference as
+  infection: `-0.0 == 0.0` with the same runtime type, but
+  `pick(-0.0, 0.0)` under an `isNegative` assertion is a
+  classic kill that weak mode decided `Survived`; it is now
+  infected and killed by the classic run (end-to-end test).
+  The equal-but-distinct-objects blind spot (identity observed
+  via `identical()`) is documented as a known limitation of
+  weak mode in the mutators guide, not fixed by redesign.
+- **`ReturnValue` no-op suppression narrowed**: numeric
+  suppression requires equal values and agreeing kinds, except
+  a double literal under an exactly-`double` return type
+  (`num f() { return 0.0; }` emits its `0` mutant again);
+  empty-collection suppression requires an empty, non-const
+  literal with no explicit type arguments
+  (`return const <int>[];` emits its `[]` mutant again). The
+  genuine no-ops (`return "";` in a String function,
+  `return 0.0;` in a double function, a plain `return [];`)
+  are still suppressed.
+- **Generation dedup merges routing metadata**: the kept
+  mutant (the first proposer's, with its id) ORs
+  `typeChangingOperand` and keeps any equivalence proof, so
+  `num f(double? x) { return x ?? 0; }` yields one mutant for
+  the edit and it is flagged type-changing.
+- **`ReturnValue` null** follows assignability, not runtime
+  null-admission: `extension type E(int? v)` gets no
+  `return null;` mutant (the literal is not assignable to `E`
+  even though `E` can wrap null); `E?` and `int?` still do.
+  The representation-recursing check stays with the
+  equivalence proofs.
+- **Mutant id scopes name the full declaration chain**:
+  extension and extension type declarations and outer
+  functions are included, so two extension types declaring a
+  same-named method with a cascade — and same-named local
+  functions in different outer functions — produce distinct
+  ids. Common shapes (`file::Type::method`, `file::function`)
+  are unchanged.
+- Example ground truth (classic, cold cache): **unchanged —
+  68 mutants, 64 killed / 3 survived / 1 CompileError, score
+  95.5%**, 0 reused.
+- pub_semver spot check (fresh copy of pub_semver 2.2.1,
+  classic, cold cache): **429 mutants — 307 killed /
+  48 survived / 74 CompileError, score 86.5%**, identical in
+  total and in per-kind breakdown to the previous trial
+  (`ReturnValue` 66, `StatementRemoval` 16, `CallRemoval` 5,
+  `NullCoalesce` 4, `NullAssertionRemoval` 21): no count moved
+  — pub_semver has no `num`-return double literal or const
+  empty-collection return for the narrowed no-op check to
+  restore, and its `??` sites are unchanged in a classic run.
+  The lib/test trees verified byte-identical to the pristine
+  package afterwards.
+- Regression: full tool suite **216/216** (202 pre-existing +
+  14 new), `dart analyze` clean, `example_plugin` 4/4.
+
 ## Layout
 
 ```
