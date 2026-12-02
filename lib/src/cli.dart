@@ -361,9 +361,16 @@ Future<int> _runOnce(String target, _Options opts) async {
     print('  killed:       ${summary.killed}');
     print('  survived:     ${summary.survived}');
     print('  compileError: ${summary.compileError}');
-    if (summary.ignored > 0) {
-      print('  ignored:      ${summary.ignored} (accepted via '
+    final acceptedCount =
+        summary.results.where((r) => r.accepted).length;
+    if (acceptedCount > 0) {
+      print('  ignored:      $acceptedCount (accepted via '
           '${AcceptLedger.fileName}; excluded from the score)');
+    }
+    if (summary.equivalentIgnored > 0) {
+      print('  equivalent:   ${summary.equivalentIgnored} (proven '
+          'equivalent by resolved types; reported as Ignored, '
+          'excluded from the score)');
     }
     print('  reused:       ${summary.reused}');
     print('  executed:     ${summary.executed}');
@@ -460,6 +467,20 @@ Future<int> _runOnce(String target, _Options opts) async {
         print('  - ${r.mutant.file}:${r.mutant.line} ${r.mutant.mutatorName} '
             '${r.mutant.original} -> ${r.mutant.replacement}'
             '${(r.origin == 'weak' || r.origin == 'coverage') && r.statusReason != null ? ' [${r.statusReason}]' : ''}'
+            '${r.accepted ? ' [accepted: ${r.acceptedReason}]' : ''}'
+            '${r.reused ? ' (reused)' : ''}');
+      }
+    }
+    // The simplify view (batch 11): removal-mutant survivors are
+    // code the tests never miss — candidates for deletion rather
+    // than for stronger assertions.
+    final removalSurvivors = summary.removalSurvivors;
+    if (removalSurvivors.isNotEmpty) {
+      print('Possibly unnecessary code (removal mutants that '
+          'survived — the tests pass with this code deleted):');
+      for (final r in removalSurvivors) {
+        print('  - ${r.mutant.file}:${r.mutant.line} ${r.mutant.mutatorName} '
+            '${r.mutant.original}'
             '${r.accepted ? ' [accepted: ${r.acceptedReason}]' : ''}'
             '${r.reused ? ' (reused)' : ''}');
       }

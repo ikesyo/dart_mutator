@@ -26,16 +26,65 @@ import 'runner.dart';
           'assert which member result is used (rounding direction, '
               'first vs last, before vs after, key vs value)'
         ),
+      'StatementRemoval' || 'CallRemoval' => (
+          'removed-code',
+          'assert the call\'s observable side effect, or delete '
+              'the code if it is truly unnecessary'
+        ),
+      'ReturnValue' => (
+          'return-value',
+          'assert the exact return value, not just its type or '
+              'truthiness'
+        ),
+      'NullAwareAccess' => (
+          'null-receiver',
+          'add a test case where the receiver is null'
+        ),
+      'NullCoalesce' => (
+          'null-coalesce',
+          'add test cases for both the null and the non-null left '
+              'operand'
+        ),
+      'AwaitRemoval' => (
+          'await',
+          'assert the completed value (or the timing) of the '
+              'awaited expression'
+        ),
+      'NullAssertionRemoval' => (
+          'null-assertion',
+          'add a test case where the operand is null'
+        ),
       _ => ('strengthen-assertion', 'strengthen an assertion'),
     };
 
 /// One JSON record (for JSONL output) per SURVIVED mutant in
 /// [summary], plus one `ignored` record per accepted mutant
-/// (batch 10) carrying its status and ledger reason, so an agent
-/// can tell a known-accepted mutant from a new survivor.
+/// (batch 10) carrying its status and ledger reason, and one per
+/// equivalence-proven mutant (batch 11) carrying its proof as the
+/// reason — so an agent can tell both kinds of known-harmless
+/// mutant from a new survivor.
 List<Map<String, Object?>> buildAgentRecords(RunSummary summary) {
   final records = <Map<String, Object?>>[];
   for (final r in summary.results) {
+    if (!r.accepted &&
+        r.status == MutantStatus.ignored &&
+        r.origin == 'equivalent') {
+      records.add({
+        'type': 'ignored',
+        'status': r.status.reportName,
+        'reason': r.statusReason,
+        'equivalent': true,
+        'id': r.mutant.id,
+        'file': r.mutant.file,
+        'line': r.mutant.line,
+        'mutator': r.mutant.mutatorName,
+        'original': r.mutant.original,
+        'replacement': r.mutant.replacement,
+        'function': r.mutant.functionName,
+        'tests': r.coveredBy,
+      });
+      continue;
+    }
     if (r.accepted) {
       records.add({
         'type': 'ignored',

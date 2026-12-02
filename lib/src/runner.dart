@@ -73,8 +73,10 @@ class MutantResult {
   final bool completeKillSet;
 
   /// How the verdict was produced: `classic`, `precheck`,
-  /// `schemata`, `weak`, or `coverage` (see [CacheEntry.origin]).
-  /// Final verdicts are reused across modes.
+  /// `schemata`, `weak`, `coverage`, or `equivalent` (batch 11:
+  /// proven equivalent at generation time, never executed; see
+  /// [Mutant.equivalentReason]). Final verdicts are reused across
+  /// modes.
   final String origin;
 
   /// Case-level covering set (batch 4): the test cases that reach
@@ -301,16 +303,36 @@ class RunSummary {
   int get coverageDecided =>
       results.where((r) => r.origin == 'coverage').length;
 
+  /// Mutants classified Ignored because resolved types proved
+  /// them equivalent (origin `equivalent`, batch 11): never
+  /// executed, never cached, excluded from the score.
+  int get equivalentIgnored =>
+      results.where((r) => r.origin == 'equivalent').length;
+
+  /// Survivors of the removal mutators (`StatementRemoval`,
+  /// `CallRemoval`): code the whole test suite passes without —
+  /// the "possibly unnecessary code" list (batch 11). Accepted
+  /// removal survivors count too (their underlying verdict is
+  /// Survived); they stay marked as accepted in the listing.
+  List<MutantResult> get removalSurvivors => results
+      .where((r) =>
+          r.effectiveStatus == MutantStatus.survived &&
+          (r.mutant.mutatorName == 'StatementRemoval' ||
+              r.mutant.mutatorName == 'CallRemoval'))
+      .toList();
+
   /// Mutants a test run was actually spent on. Weak- and
   /// coverage-decided mutants are excluded (their dry/collection
-  /// runs are not mutant runs); schemata mutants count, since a
-  /// driver process ran for each.
+  /// runs are not mutant runs), as are equivalence-proven mutants
+  /// (no run at all); schemata mutants count, since a driver
+  /// process ran for each.
   int get executed => results
       .where((r) =>
           !r.reused &&
           !r.prechecked &&
           r.origin != 'weak' &&
-          r.origin != 'coverage')
+          r.origin != 'coverage' &&
+          r.origin != 'equivalent')
       .length;
 
   /// Mutation score in percent (CompileError excluded), or null when
@@ -396,6 +418,15 @@ Future<List<String>> discoverLibFiles(String targetDir) async {
 /// generated suite (see aggregation.dart) so the runner compiles
 /// them once per run instead of once per file. It is disabled
 /// for [killMatrix] runs regardless of this flag.
+///
+/// Batch 11: mutants the generator proved equivalent from
+/// resolved types ([Mutant.equivalentReason]) are classified
+/// Ignored before anything runs — they take no baseline, no test
+/// run and no cache entry. The removal mutators
+/// (`StatementRemoval`, `CallRemoval`) are statement-level sites:
+/// they are judged by the classic path in every mode (never by
+/// schemata drivers or coverage probes, which only represent
+/// expression sites).
 Future<RunSummary> runMutationTesting(
   String targetDir, {
   String? since,
@@ -631,9 +662,29 @@ Future<RunSummary> _run(
   // Split into reused vs to-execute first, so the baseline decision
   // knows whether any test will run at all. A kill-matrix run does not
   // reuse Killed entries with an incomplete kill set.
+  //
+  // Equivalence-proven mutants (batch 11) are split out before the
+  // cache is consulted: their Ignored classification is re-derived
+  // from the resolved types on every run, never stored in or read
+  // from the verdict cache, and they cost no baseline or test run.
   final cachedEntries = <Mutant, CacheEntry>{};
+  final equivalentResults = <Mutant, MutantResult>{};
   final toExecute = <Mutant>[];
   for (final mutant in all) {
+    if (mutant.equivalentReason != null) {
+      equivalentResults[mutant] = MutantResult(
+        mutant,
+        MutantStatus.ignored,
+        false,
+        0,
+        coveredBy: selections[mutant.file]!.tests,
+        fallback: selections[mutant.file]!.fallback,
+        statusReason: mutant.equivalentReason,
+        completeKillSet: true,
+        origin: 'equivalent',
+      );
+      continue;
+    }
     final cached = cache.reusableFor(
       mutant,
       selectedHashes[mutant.file]!,
@@ -646,6 +697,11 @@ Future<RunSummary> _run(
     } else {
       toExecute.add(mutant);
     }
+  }
+  if (equivalentResults.isNotEmpty) {
+    log?.call('${equivalentResults.length} mutant(s) proven '
+        'equivalent by resolved types: reported as Ignored, '
+        'not executed');
   }
 
   /// One classic test invocation over [testFiles] (or the whole
@@ -921,6 +977,17 @@ Future<RunSummary> _run(
     // runs over whole test files, classic re-verification) proceeds
     // exactly as without --coverage.
     if (useCoverage && pending.isNotEmpty && !selection.fallback) {
+      // Mutants without a probe point (anything that is not a
+      // side-effect-free binary-expression site — the removal
+      // mutators, return-value and method-swap mutants among
+      // them) cannot be collected or judged per case; they keep
+      // the classic file-level path below, exactly like every
+      // other non-probed mutant.
+      final notProbed = pending.where((m) => !coverageEligible(m)).length;
+      if (notProbed > 0) {
+        log?.call('  $file: $notProbed mutant(s) have no coverage '
+            'probe point and are judged at file level');
+      }
       final probedAll = all
           .where((m) => m.file == file && coverageEligible(m))
           .toList();
@@ -1060,8 +1127,9 @@ Future<RunSummary> _run(
           pending.where((m) => !eligible.contains(m)).toList();
       if (eligible.isNotEmpty && ineligible.isNotEmpty) {
         log?.call('  $file: ${ineligible.length} mutant(s) are not '
-            'schemata-eligible (const context or whole-suite '
-            'fallback) and take the classic path');
+            'schemata-eligible (const context, statement-level '
+            'removal site, or whole-suite fallback) and take the '
+            'classic path');
       }
       SchemataFileSession? session;
       if (eligible.isNotEmpty) {
@@ -1256,6 +1324,8 @@ Future<RunSummary> _run(
           caseGranular: cachedEntries[mutant]!.caseGranular,
           coveringSetHash: cachedEntries[mutant]!.coveringSetHash,
         )
+      else if (equivalentResults.containsKey(mutant))
+        equivalentResults[mutant]!
       else
         executedResults[mutant]!,
   ];
@@ -1269,6 +1339,10 @@ Future<RunSummary> _run(
   var staleAcceptances = const <AcceptedEntry>[];
   if (ledger.isNotEmpty) {
     for (final r in results) {
+      // Equivalence-proven mutants are already Ignored on their
+      // own proof; the accept overlay does not rewrite them (their
+      // status reason stays the proof, not a ledger reason).
+      if (r.status == MutantStatus.ignored) continue;
       final entry = ledger[r.mutant.id];
       if (entry != null) {
         r.verdictStatus = r.status;
