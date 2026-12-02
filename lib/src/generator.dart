@@ -2,6 +2,8 @@ import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
+import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/source/line_info.dart';
 
@@ -136,6 +138,8 @@ List<Mutant> generateMutantsFromUnit(
       required int offset,
       required int length,
       required AstNode mutatedNode,
+      bool expressionSite = true,
+      String? equivalentReason,
     }) {
       final scope = _enclosingScope(chain, filePath);
       if (scope == null) return; // outside any function/method: skip
@@ -169,6 +173,8 @@ List<Mutant> generateMutantsFromUnit(
         probeEligible: mutatedNode is BinaryExpression &&
             isSideEffectFreeOperand(mutatedNode.leftOperand) &&
             isSideEffectFreeOperand(mutatedNode.rightOperand),
+        expressionSite: expressionSite,
+        equivalentReason: equivalentReason,
       ));
     }
 
@@ -184,6 +190,9 @@ List<Mutant> generateMutantsFromUnit(
           mutatedNode: node,
         );
       }
+      if (node.operator.type == TokenType.QUESTION_QUESTION) {
+        _nullCoalesceMutants(node, addMutant, source);
+      }
     } else if (node is BooleanLiteral) {
       addMutant(
         mutatorName: 'BooleanLiteral',
@@ -195,13 +204,76 @@ List<Mutant> generateMutantsFromUnit(
       );
     } else if (node is MethodInvocation) {
       _typedMethodMutants(node, addMutant, source);
+      if (node.operator?.type == TokenType.QUESTION_PERIOD) {
+        _nullAwareAccessMutant(
+          target: node.target,
+          operator: node.operator!,
+          replacement: '.',
+          mutatedNode: node,
+          addMutant: addMutant,
+        );
+      }
     } else if (node is PropertyAccess) {
       _typedPropertyMutants(
           node.target, node.propertyName, node, addMutant);
+      if (node.operator.type == TokenType.QUESTION_PERIOD) {
+        _nullAwareAccessMutant(
+          target: node.target,
+          operator: node.operator,
+          replacement: '.',
+          mutatedNode: node,
+          addMutant: addMutant,
+        );
+      }
     } else if (node is PrefixedIdentifier) {
       // `xs.isNotEmpty` with a simple-identifier target parses as a
       // PrefixedIdentifier, not a PropertyAccess.
       _typedPropertyMutants(node.prefix, node.identifier, node, addMutant);
+    } else if (node is IndexExpression) {
+      final question = node.question;
+      if (question != null) {
+        _nullAwareAccessMutant(
+          target: node.target,
+          operator: question,
+          replacement: '',
+          mutatedNode: node,
+          addMutant: addMutant,
+        );
+      }
+    } else if (node is ExpressionStatement) {
+      _statementRemovalMutant(node, ancestors, addMutant, source);
+    } else if (node is ReturnStatement) {
+      _returnValueMutants(node, addMutant, source);
+    } else if (node is AwaitExpression) {
+      addMutant(
+        mutatorName: 'AwaitRemoval',
+        original: source.substring(node.offset, node.end),
+        replacement: source.substring(
+            node.expression.offset, node.expression.end),
+        offset: node.offset,
+        length: node.length,
+        mutatedNode: node,
+      );
+    } else if (node is PostfixExpression) {
+      if (node.operator.type == TokenType.BANG) {
+        final operandType = node.operand.staticType;
+        addMutant(
+          mutatorName: 'NullAssertionRemoval',
+          original: node.operator.lexeme,
+          replacement: '',
+          offset: node.operator.offset,
+          length: node.operator.length,
+          mutatedNode: node,
+          equivalentReason: isProvablyNonNullable(operandType)
+              ? 'equivalent: operand has non-nullable type '
+                  '${operandType!.getDisplayString()}, so the ! '
+                  'assertion can never fail and removing it changes '
+                  'nothing'
+              : null,
+        );
+      }
+    } else if (node is CascadeExpression) {
+      _callRemovalMutants(node, addMutant, source);
     }
 
     for (final child in node.childEntities.whereType<AstNode>()) {
@@ -220,6 +292,8 @@ typedef _AddMutant = void Function({
   required int offset,
   required int length,
   required AstNode mutatedNode,
+  bool expressionSite,
+  String? equivalentReason,
 });
 
 /// Type-aware mutants on method calls: member swaps from
@@ -280,6 +354,289 @@ void _typedPropertyMutants(Expression? target, SimpleIdentifier property,
       mutatedNode: node,
     );
   }
+}
+
+/// Whether resolved types *prove* [type] can never hold null:
+/// a non-nullable suffix on a type that is not dynamic/void/Null,
+/// with `FutureOr` and type parameters unwrapped to the type whose
+/// nullability decides theirs. Anything unprovable (dynamic, a
+/// type parameter with a nullable bound, an unresolved type)
+/// returns false — equivalence claims must be certain, because a
+/// wrong one would hide a killable mutant as `Ignored`.
+bool isProvablyNonNullable(DartType? type) {
+  if (type == null) return false;
+  if (type is DynamicType ||
+      type is VoidType ||
+      type is InvalidType ||
+      type.isDartCoreNull) {
+    return false;
+  }
+  if (type.nullabilitySuffix != NullabilitySuffix.none) return false;
+  final futureOrArgument = _futureOrValueType(type);
+  if (futureOrArgument != null) {
+    return isProvablyNonNullable(futureOrArgument);
+  }
+  if (type is TypeParameterType) return isProvablyNonNullable(type.bound);
+  return true;
+}
+
+/// The value type `T` when [type] is `FutureOr<T>`, else null.
+/// (The analyzer represents `FutureOr` as an [InterfaceType] over
+/// the dart:async `FutureOr` element; there is no public
+/// `FutureOrType` class.)
+DartType? _futureOrValueType(DartType type) {
+  if (type.isDartAsyncFutureOr &&
+      type is InterfaceType &&
+      type.typeArguments.isNotEmpty) {
+    return type.typeArguments.first;
+  }
+  return null;
+}
+
+/// Whether resolved types prove [type] admits null as a value:
+/// a `?` suffix, `dynamic`, the Null type itself, or a
+/// `FutureOr`/type parameter whose deciding type admits it.
+bool typeAdmitsNull(DartType? type) {
+  if (type == null) return false;
+  if (type is DynamicType || type.isDartCoreNull) return true;
+  if (type.nullabilitySuffix == NullabilitySuffix.question) return true;
+  final futureOrArgument = _futureOrValueType(type);
+  if (futureOrArgument != null) return typeAdmitsNull(futureOrArgument);
+  if (type is TypeParameterType) return typeAdmitsNull(type.bound);
+  return false;
+}
+
+/// `NullAwareAccess` (batch 11): `a?.b` -> `a.b`, `a?.b()` ->
+/// `a.b()`, `a?[i]` -> `a[i]` — the null-aware operator token is
+/// replaced by the plain one (or deleted, for the index form).
+/// Purely syntactic, so it fires on both generation paths; on the
+/// resolved path a provably non-nullable receiver makes the mutant
+/// provably equivalent (`?.` can never short-circuit), and it is
+/// marked as such instead of being executed.
+void _nullAwareAccessMutant({
+  required Expression? target,
+  required Token operator,
+  required String replacement,
+  required AstNode mutatedNode,
+  required _AddMutant addMutant,
+}) {
+  final receiverType = target?.staticType;
+  addMutant(
+    mutatorName: 'NullAwareAccess',
+    original: operator.lexeme,
+    replacement: replacement,
+    offset: operator.offset,
+    length: operator.length,
+    mutatedNode: mutatedNode,
+    equivalentReason: isProvablyNonNullable(receiverType)
+        ? 'equivalent: receiver has non-nullable type '
+            '${receiverType!.getDisplayString()}, so ?. can never '
+            'short-circuit and behaves exactly like the plain access'
+        : null,
+  );
+}
+
+/// `NullCoalesce` (batch 11): `a ?? b` -> `a` and `a ?? b` -> `b`,
+/// one mutant per kept side, spanning the whole expression. When
+/// the left operand's static type is provably non-nullable, the
+/// keep-left mutant is provably equivalent (`a ?? b` is then just
+/// `a`) and is marked as such. The keep-right mutant is *never*
+/// equivalence-skipped: with a non-nullable `a` the original still
+/// evaluates to `a`, so keeping only `b` is a genuine, killable
+/// change (e.g. `x ?? 3` -> `3` dies to any test with `x != 3`).
+void _nullCoalesceMutants(
+    BinaryExpression node, _AddMutant addMutant, String source) {
+  final leftType = node.leftOperand.staticType;
+  final leftNonNullable = isProvablyNonNullable(leftType);
+  final whole = source.substring(node.offset, node.end);
+  addMutant(
+    mutatorName: 'NullCoalesce',
+    original: whole,
+    replacement:
+        source.substring(node.leftOperand.offset, node.leftOperand.end),
+    offset: node.offset,
+    length: node.length,
+    mutatedNode: node,
+    equivalentReason: leftNonNullable
+        ? 'equivalent: left operand has non-nullable type '
+            '${leftType!.getDisplayString()}, so ?? never evaluates '
+            'its right operand and the expression is just the left '
+            'operand'
+        : null,
+  );
+  addMutant(
+    mutatorName: 'NullCoalesce',
+    original: whole,
+    replacement:
+        source.substring(node.rightOperand.offset, node.rightOperand.end),
+    offset: node.offset,
+    length: node.length,
+    mutatedNode: node,
+  );
+}
+
+/// `StatementRemoval` (batch 11): deletes an expression statement
+/// whose expression is an invocation — a side-effect call made for
+/// its effect, optionally awaited (`foo();`, `x.bar();`,
+/// `await foo();`). Only statements directly inside a block are
+/// removed: deleting the unbraced body of an `if`/`while` would
+/// silently re-bind the following statement as that body, and
+/// deleting a declaration, a return, or an assignment statement is
+/// a different mutation family (assignments are `AssignmentExpression`,
+/// never an invocation, so they are excluded by construction).
+/// The span is the whole statement, semicolon included; the mutant
+/// is a statement site, not an expression site, so schemata and
+/// probes never see it and the classic path judges it.
+void _statementRemovalMutant(ExpressionStatement node,
+    List<AstNode> ancestors, _AddMutant addMutant, String source) {
+  if (ancestors.isEmpty || ancestors.last is! Block) return;
+  final expression = node.expression;
+  final isCall = expression is MethodInvocation ||
+      expression is FunctionExpressionInvocation ||
+      (expression is AwaitExpression &&
+          (expression.expression is MethodInvocation ||
+              expression.expression is FunctionExpressionInvocation));
+  if (!isCall) return;
+  addMutant(
+    mutatorName: 'StatementRemoval',
+    original: source.substring(node.offset, node.end),
+    replacement: '',
+    offset: node.offset,
+    length: node.length,
+    mutatedNode: node,
+    expressionSite: false,
+  );
+}
+
+/// `CallRemoval` (batch 11): deletes one invocation section of a
+/// cascade (`x..foo()..bar()` -> `x..bar()`), span including the
+/// leading `..`. A cascade evaluates to its target whatever its
+/// sections return, so dropping a void-style section keeps the
+/// expression's type and shape — the Dart analogue of dropping a
+/// call. Like [StatementRemoval] this is not an expression site:
+/// the classic path judges it.
+void _callRemovalMutants(
+    CascadeExpression node, _AddMutant addMutant, String source) {
+  for (final section in node.cascadeSections) {
+    if (section is! MethodInvocation) continue;
+    addMutant(
+      mutatorName: 'CallRemoval',
+      original: source.substring(section.offset, section.end),
+      replacement: '',
+      offset: section.offset,
+      length: section.length,
+      mutatedNode: node,
+      expressionSite: false,
+    );
+  }
+}
+
+/// `ReturnValue` (batch 11, resolved generation only): replaces
+/// the expression of `return <expr>;` with a constant the declared
+/// return type admits — `null` (nullable types only), `0`, `''`,
+/// `true`, `false`, or an empty collection literal — one mutant
+/// per (return site, constant). The enclosing function's *declared*
+/// return type drives the choice (async functions unwrap their
+/// `Future`/`FutureOr`), so most proposals compile; the pre-run
+/// compile check remains the net for the rest. Returns belonging
+/// to closures or constructors, and returns of a boolean literal
+/// (the `BooleanLiteral` mutator already flips those), produce
+/// nothing, as do constants the expression already is.
+void _returnValueMutants(
+    ReturnStatement node, _AddMutant addMutant, String source) {
+  final expression = node.expression;
+  if (expression == null || expression is BooleanLiteral) return;
+  // The return belongs to the nearest enclosing function. Every
+  // declaration wraps its body in a FunctionExpression, so that
+  // node is met first when walking up: it stands for its declaring
+  // FunctionDeclaration/MethodDeclaration — unless its parent is
+  // something else, in which case it is a genuine closure and the
+  // return is out of scope (as are constructors' returns).
+  ExecutableElement? element;
+  FunctionBody? body;
+  AstNode? current = node.parent;
+  while (current != null) {
+    if (current is FunctionExpression) {
+      final parent = current.parent;
+      if (parent is FunctionDeclaration) {
+        element = parent.declaredFragment?.element;
+        body = current.body;
+      } else if (parent is MethodDeclaration) {
+        element = parent.declaredFragment?.element;
+        body = current.body;
+      } else {
+        return; // a closure's return
+      }
+      break;
+    }
+    // Getters (and setters) attach their body directly to the
+    // declaration, with no FunctionExpression in between.
+    if (current is MethodDeclaration) {
+      element = current.declaredFragment?.element;
+      body = current.body;
+      break;
+    }
+    if (current is FunctionDeclaration) {
+      element = current.declaredFragment?.element;
+      body = current.functionExpression.body;
+      break;
+    }
+    if (current is ConstructorDeclaration) return;
+    current = current.parent;
+  }
+  if (element == null || body == null) return; // syntactic: no types
+  final constants =
+      _returnValueConstants(element.returnType, body.isAsynchronous);
+  if (constants.isEmpty) return;
+  final original = source.substring(expression.offset, expression.end);
+  for (final constant in constants) {
+    if (constant == original) continue; // already that constant
+    addMutant(
+      mutatorName: 'ReturnValue',
+      original: original,
+      replacement: constant,
+      offset: expression.offset,
+      length: expression.length,
+      mutatedNode: expression,
+    );
+  }
+}
+
+/// The constants a `return` of [returnType] may be replaced with
+/// (see [_returnValueMutants]). Async functions return through
+/// their future's value type. The set is deliberately minimal —
+/// one representative constant per admitted kind.
+List<String> _returnValueConstants(DartType returnType, bool isAsync) {
+  var effective = returnType;
+  if (isAsync) {
+    final futureOrArgument = _futureOrValueType(effective);
+    if (futureOrArgument != null) {
+      effective = futureOrArgument;
+    } else if (effective.isDartAsyncFuture &&
+        effective is InterfaceType &&
+        effective.typeArguments.isNotEmpty) {
+      effective = effective.typeArguments.first;
+    }
+  }
+  final constants = <String>[];
+  if (typeAdmitsNull(effective)) constants.add('null');
+  // A type parameter admits no concrete constant in general (only
+  // null, handled above, when its bound/suffix allows it).
+  if (effective is TypeParameterType) return constants;
+  if (effective.isDartCoreInt ||
+      effective.isDartCoreDouble ||
+      effective.isDartCoreNum) {
+    constants.add('0');
+  } else if (effective.isDartCoreString) {
+    constants.add("''");
+  } else if (effective.isDartCoreBool) {
+    constants.addAll(const ['true', 'false']);
+  } else if (effective.isDartCoreList || effective.isDartCoreIterable) {
+    constants.add('[]');
+  } else if (effective.isDartCoreSet || effective.isDartCoreMap) {
+    constants.add('{}');
+  }
+  return constants;
 }
 
 /// Convenience for callers holding a [ResolvedUnitResult]: generate

@@ -44,6 +44,7 @@ class Mutant {
     required this.inConstContext,
     required this.probeEligible,
     this.expressionSite = true,
+    this.equivalentReason,
   });
 
   /// Position-independent identity:
@@ -114,11 +115,27 @@ class Mutant {
 
   /// True when the span [nodeOffset]..[endOffset] is exactly one
   /// expression node, so mutation schemata may rewrite that span as
-  /// a runtime conditional. Built-in mutators always produce
-  /// expression sites; plugin mutants (batch 5) only do when the
-  /// proposal's span is exactly one expression node — any other
-  /// plugin span is judged by the classic path only.
+  /// a runtime conditional. Most built-in mutators produce
+  /// expression sites; the statement-level removal mutators
+  /// (batch 11: `StatementRemoval`, `CallRemoval`) do not — their
+  /// span is a statement (or a cascade section), so they are judged
+  /// by the classic path only. Plugin mutants (batch 5) are
+  /// expression sites only when the proposal's span is exactly one
+  /// expression node.
   final bool expressionSite;
+
+  /// Batch 11: when resolved types *prove* this mutant cannot
+  /// change the program's behaviour (e.g. `?.` -> `.` on a receiver
+  /// whose static type is non-nullable), the generator sets this to
+  /// a human-readable proof sketch starting with `equivalent:`.
+  /// The runner never executes such a mutant: it is classified
+  /// [MutantStatus.ignored] with this as its status reason, is
+  /// excluded from the score like an accepted mutant, and is never
+  /// written to the verdict cache (the proof is re-derived from the
+  /// resolved types on every run). Null for ordinary mutants. Only
+  /// set on the resolved generation path — syntactic generation
+  /// proves nothing.
+  final String? equivalentReason;
 
   /// The original expression node's source text within [source].
   String originalExpression(String source) =>
