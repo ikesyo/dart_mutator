@@ -146,7 +146,7 @@ class ResultCache {
   /// separate from the cache *format* version (the 'version'
   /// field): a format-compatible cache can still hold verdicts
   /// the current rules would not have produced.
-  static const judgingSemanticsVersion = 3;
+  static const judgingSemanticsVersion = 4;
 
   final File file;
 

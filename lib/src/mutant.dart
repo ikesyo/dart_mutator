@@ -139,17 +139,26 @@ class Mutant {
   final String? equivalentReason;
 
   /// True when this mutant replaces a whole expression by one of
-  /// its operands and the operand's static type is not *proven
-  /// identical* to the whole expression's static type. Only the
-  /// `NullCoalesce` operand replacements set this, whenever
-  /// resolved types cannot prove the two types equal — syntactic
-  /// generation included, since it proves nothing. The swap then
-  /// changes the static type the surrounding code sees: schemata's
-  /// runtime conditional resolves member lookup (extensions)
-  /// against the combined branch type rather than the operand's,
-  /// and a weak probe compares values inside the original program,
-  /// where such a swap is not faithfully observable either. Both
-  /// modes exclude these mutants and the classic path judges them
+  /// its operands and the swap is not proven safe to observe
+  /// through the original expression. Only the `NullCoalesce`
+  /// operand replacements set this. Either of two reasons sets
+  /// it: the kept operand's static type is not *proven identical*
+  /// to the whole expression's static type (whenever resolved
+  /// types cannot prove the two types equal — syntactic
+  /// generation included, since it proves nothing), or the
+  /// discarded operand may change observable state (an
+  /// assignment, an increment, an invocation the purity analysis
+  /// cannot prove pure). With the first, the swap changes the
+  /// static type the surrounding code sees: schemata's runtime
+  /// conditional resolves member lookup (extensions) against the
+  /// combined branch type rather than the operand's. With the
+  /// second, the original expression's evaluation — which
+  /// schemata and weak probing perform alongside the mutant —
+  /// leaves state behind that the classic replacement never
+  /// produces, and the kept operand can read it. A weak probe
+  /// compares values inside the original program, where neither
+  /// kind of swap is faithfully observable. Both modes exclude
+  /// these mutants and the classic path judges them
   /// (see `schemataEligible` / `weakEligible`).
   final bool typeChangingOperand;
 

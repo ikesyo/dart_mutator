@@ -33,7 +33,11 @@ const probeFileEnvVar = 'DART_MUTATOR_PROBE_FILE';
 /// extension resolution above all — can dispatch differently from
 /// the classic mutant, whose result carries the operand's own
 /// static type. Schemata could then report (and cache) a kill the
-/// classic path would not produce.
+/// classic path would not produce. The same flag excludes swaps
+/// whose discarded operand may change observable state: the
+/// conditional's original branch performs that state change,
+/// the classic replacement never does, and the kept operand can
+/// read the difference.
 bool schemataEligible(Mutant mutant) =>
     !mutant.inConstContext &&
     mutant.expressionSite &&
@@ -46,7 +50,9 @@ bool schemataEligible(Mutant mutant) =>
 /// reason as in [schemataEligible]: the probe compares values
 /// inside the original program, whose static type at the site is
 /// the original expression's, so a swap that changes that type is
-/// not faithfully observable there. Mutants that stay eligible
+/// not faithfully observable there — and a discarded operand with
+/// side effects runs during that comparison, changing the state
+/// the kept operand is then read in. Mutants that stay eligible
 /// are still protected by the probe's runtime-type comparison
 /// (see [probeSupportCode]).
 bool weakEligible(Mutant mutant) =>

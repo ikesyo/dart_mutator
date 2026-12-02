@@ -544,12 +544,18 @@ void _nullAwareAccessMutant({
 /// keeping only `b` is a genuine, killable change (e.g. `x ?? 3`
 /// -> `3` dies to any test with `x != 3`).
 ///
-/// Either mutant whose kept operand may not keep its type as a
-/// standalone replacement is flagged
-/// [Mutant.typeChangingOperand] (see [_isTypeChangingOperand]):
-/// schemata and weak probing would observe it through the
-/// original expression's type rather than the operand's, so only
-/// the classic path judges it.
+/// Either mutant is flagged [Mutant.typeChangingOperand] —
+/// judged by the classic path only — when its kept operand may
+/// not keep its type as a standalone replacement (see
+/// [_isTypeChangingOperand]): schemata and weak probing would
+/// observe it through the original expression's type rather
+/// than the operand's. The same flag covers a swap whose
+/// *discarded* operand may change observable state (see
+/// [_discardedOperandIsSideEffectFree]): in those modes the
+/// original expression is evaluated as well (as the schemata
+/// conditional's other branch, or as the probe's comparison),
+/// so a state change the classic replacement drops would still
+/// happen there — and can change what the kept operand reads.
 void _nullCoalesceMutants(
     BinaryExpression node, _AddMutant addMutant, String source) {
   final leftType = node.leftOperand.staticType;
@@ -571,7 +577,9 @@ void _nullCoalesceMutants(
             'evaluates its right operand and the expression is '
             'just the left operand'
         : null,
-    typeChangingOperand: _isTypeChangingOperand(wholeType, node.leftOperand),
+    typeChangingOperand:
+        _isTypeChangingOperand(wholeType, node.leftOperand) ||
+            !_discardedOperandIsSideEffectFree(node.rightOperand),
   );
   addMutant(
     mutatorName: 'NullCoalesce',
@@ -582,7 +590,8 @@ void _nullCoalesceMutants(
     length: node.length,
     mutatedNode: node,
     typeChangingOperand:
-        _isTypeChangingOperand(wholeType, node.rightOperand),
+        _isTypeChangingOperand(wholeType, node.rightOperand) ||
+            !_discardedOperandIsSideEffectFree(node.leftOperand),
   );
 }
 
@@ -678,10 +687,19 @@ bool _declaresTypeParameters(Element? element) =>
 /// being none spelled): that covers generic functions and
 /// methods directly, and calls through a value of generic
 /// function type, whose element declares no type parameters of
-/// its own. A callee-producing invocation is followed through:
-/// in `makeFn()(1)` the outer call's result type comes from
-/// the inner invocation's inference, which the context steers
-/// the same way.
+/// its own.
+///
+/// Only the invocation at the operand's root is asked. A
+/// callee-producing subexpression — `make(1)` in `make(1)()` —
+/// is inferred from its own structure: its position as the
+/// outer call's function is the same inside the `??` and in
+/// the standalone replacement, so the `??` context cannot have
+/// steered its inference. Recursing into it would flag
+/// operands whose root call is not generic at all: with
+/// `int Function() make<T>(T value)`, the inner `make(1)`
+/// infers `T = int`, but the outer call's result is `int` for
+/// every `T`, so nothing about the operand's type came from
+/// the context.
 bool _infersTypeArguments(InvocationExpression invocation) {
   if (invocation.typeArguments != null) return false;
   final inferred = invocation.typeArgumentTypes;
@@ -691,9 +709,6 @@ bool _infersTypeArguments(InvocationExpression invocation) {
   }
   if (invocation is FunctionExpressionInvocation) {
     final function = _unwrapParentheses(invocation.function);
-    if (function is InvocationExpression) {
-      return _infersTypeArguments(function);
-    }
     if (function is Identifier) {
       return _declaresTypeParameters(function.element);
     }
@@ -1213,6 +1228,47 @@ bool isSideEffectFreeOperand(Expression expression) {
           isSideEffectFreeOperand(rightOperand),
     _ => false,
   };
+}
+
+/// Whether discarding [operand] — the operand a `NullCoalesce`
+/// swap drops — cannot change observable state, so judging the
+/// swap through schemata or a weak probe stays faithful to the
+/// classic mutant. In those modes the original expression is
+/// evaluated too (as the schemata conditional's other branch,
+/// or as the probe's comparison value), so a discarded operand
+/// that mutates state runs there but not in the classic
+/// replacement, and the state it leaves behind can change what
+/// the kept operand reads. In `(probe(xs = <int>[1]) ?? xs)`
+/// the discarded left operand reassigns `xs` itself; a probe
+/// that evaluates the left operand first then reads the
+/// reassigned `xs`, where the classic keep-right mutant — the
+/// assignment gone — reads the value `xs` had before it.
+///
+/// The test is [isSideEffectFreeOperand] plus a scan for the
+/// state-changing constructs that predicate admits: it accepts
+/// prefix expressions wholesale, including `++`/`--`, which do
+/// change state. (The predicate itself is unchanged: it also
+/// drives probe eligibility for ordinary binary-expression
+/// sites, whose purity notion this check does not revisit —
+/// the scan below is the conservative extension routing needs.)
+bool _discardedOperandIsSideEffectFree(Expression operand) {
+  if (!isSideEffectFreeOperand(operand)) return false;
+  var pure = true;
+  void visit(AstNode node) {
+    if (node is AssignmentExpression ||
+        node is PostfixExpression ||
+        (node is PrefixExpression &&
+            (node.operator.type == TokenType.PLUS_PLUS ||
+                node.operator.type == TokenType.MINUS_MINUS))) {
+      pure = false;
+    }
+    for (final child in node.childEntities.whereType<AstNode>()) {
+      visit(child);
+    }
+  }
+
+  visit(operand);
+  return pure;
 }
 
 class _Scope {
