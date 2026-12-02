@@ -75,7 +75,7 @@ invocation) — and produced the same verdicts as the Dart run
 
 ## Batch verification records
 
-### Batch 1 (2026-11-20, Dart SDK 3.13.3, this VM)
+### Batch 1 (2026-11-20, Dart SDK 3.13.3, the development machine)
 
 Tool itself:
 
@@ -124,7 +124,7 @@ Batch 1 regression checks (all re-run for batch 2):
 
 - Pricing/tax verdicts unchanged (same killed/survived counts and
   the same two survivors); second run reuses all 31.
-- Baseline: a scratch copy with a broken expectation aborts with
+- Baseline: a temporary copy with a broken expectation aborts with
   **exit code 4**, writes no report, and leaves all lib files
   byte-identical (md5 verified).
 - Threshold: score is now 90.0%, so `--threshold-break 90` passes
@@ -133,7 +133,7 @@ Batch 1 regression checks (all re-run for batch 2):
 - Agent reporter: 3 survivor JSONL records (the new one has
   `fix: member-swap`) plus the summary record.
 - Cache granularity: appending a comment to `test/tax_test.dart` in
-  a scratch copy re-executes only the 4 tax mutants
+  a temporary copy re-executes only the 4 tax mutants
   (**reused 27 / executed 4**).
 
 ### Batch 3
@@ -181,7 +181,7 @@ Tool itself:
 - `dart analyze` — **No issues found** (root package and
   `example_plugin/`; the example plugin's own 4 tests pass)
 
-Classic regression (scratch copy of `example/`): verdicts
+Classic regression (temporary copy of `example/`): verdicts
 unchanged (**27 killed / 3 survived / 1 CompileError**, score
 90.0%, exit 1); second run **reused 31 / executed 0**; a
 broken-expectation copy still aborts at the baseline with
@@ -196,7 +196,7 @@ Tool itself:
   refusal, analyzer-degradation on unresolvable code)
 - `dart analyze` — **No issues found**
 
-Kill-residue protection (scripted e2e on a scratch copy of
+Kill-residue protection (scripted e2e on a temporary copy of
 `example/`): a run was started, the lib file observed in its
 mutated state, and the launcher killed with `kill -9`. The file
 stayed mutated with `.dart_mutator/active-session.json` present;
@@ -218,7 +218,7 @@ Real-codebase trials:
   and import-graph selection worked on the real codebase
   (16 mutants across 3 lib files, 11 selected test files), but
   the baseline correctly aborted the run — that package's own
-  test suite does not pass in this VM (environment-dependent
+  test suite does not pass in the development machine (environment-dependent
   tests), so no verdicts were produced. Recorded as a scoped
   trial: the refusal path, not judging, is what it verifies.
 
@@ -321,7 +321,7 @@ Flutter: see the Flutter section above — resolution now
 succeeds on the real SDK target; typed mutators and the
 pre-check are active there.
 
-### Batch 8 (2026-11-21, Dart SDK 3.13.3, this VM)
+### Batch 8 (2026-11-21, Dart SDK 3.13.3, the development machine)
 
 `--jobs <n>` parallelism for the two phases that never rewrite
 sources: schemata driver evaluation (up to `n` mutants, each a
@@ -355,7 +355,7 @@ writes stay single-writer):
   jobs=4 likewise (49 collection runs, 23 judging case runs
   in both).
 
-Measured walls on this VM (~1.5 shared CPUs; every case/driver
+Measured walls on the development machine (~1.5 shared CPUs; every case/driver
 run is CPU-bound source compilation, so there are no spare
 cores for parallelism to exploit here — the parallel phases
 are the parts that scale with real cores elsewhere):
@@ -377,7 +377,7 @@ Tool itself:
   10 new: 6 pool, 2 CLI validation, 2 E2E differentials)
 - `dart analyze` — **No issues found**
 
-### Batch 9 (2026-11-21, Dart SDK 3.13.3, Flutter 3.50.1, this VM)
+### Batch 9 (2026-11-21, Dart SDK 3.13.3, Flutter 3.50.1, the development machine)
 
 Aggregated test execution ("test optimization", after Very
 Good CLI's `very_good test`) for the classic path: baseline,

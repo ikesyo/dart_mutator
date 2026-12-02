@@ -96,7 +96,7 @@ because the pre-check had already removed the one such mutant.
 
 ## Measured results
 
-Batch 4 (2026-11-20, Dart SDK 3.13.3, this VM):
+Batch 4 (2026-11-20, Dart SDK 3.13.3, the development machine):
 
 Enumeration correctness: the statically enumerated names match
 `dart test`'s own reported case names **exactly** (same names,
@@ -134,7 +134,7 @@ pricing cases run individually against each mutant):
   mutant classically (failing set ∅), so the probe data correctly
   bounds where a killer could exist — there is none.
 
-Many-case fixture (scratch package, one 12-case test file: 2
+Many-case fixture (temporary package, one 12-case test file: 2
 shippingFee cases + 10 unrelated doubleIt cases): the
 `total >= 3000` mutant's covering set came out as exactly the 2
 shippingFee cases; kill-fast judged it with **1 case run**
@@ -151,13 +151,13 @@ Cache behaviour (example, `--coverage`):
   pricing's 11 mutants re-judged because their selected-tests hash
   changed, the pre-existing file-level verdict granularity), and
 
-Batch 8 (2026-11-21, this VM): `--jobs` differential on the
+Batch 8 (2026-11-21, the development machine): `--jobs` differential on the
 example (fresh copies, cold cache) — jobs=1 and jobs=4 both give
 27/3/1, 49 collection runs and 23 judging case runs, with
 reports identical modulo per-mutant durations. Walls: 121.9 s
 (jobs=1) vs 122.0 s (jobs=4) for the full run, and for the
 collection phase alone (pricing pair, 16 cases, direct
-`collectCaseCoverage`) 19.7 s vs 22.7 s. No speedup on this VM:
+`collectCaseCoverage`) 19.7 s vs 22.7 s. No speedup on the development machine:
 it has ~1.5 shared CPUs and every case run is CPU-bound (the
 test runner compiles from source, ~1.2 s of CPU per case), so
 concurrent runs only contend. The collection phase is the part

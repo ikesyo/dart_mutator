@@ -145,7 +145,7 @@ and its mutants run normally.
 
 ## Measured results
 
-Batch 3 (2026-11-20, Dart SDK 3.13.3, this VM):
+Batch 3 (2026-11-20, Dart SDK 3.13.3, the development machine):
 
 Schemata differential (example, cache cleared, classic verdicts as
 ground truth):
@@ -164,7 +164,7 @@ ground truth):
   to re-verify).
 - `--schemata --kill-matrix` is rejected with a usage error
 
-Const-context fallback (scratch fixture, one file with a
+Const-context fallback (temporary fixture, one file with a
 schemata-eligible body site and a `+` mutant in a default parameter
 value, same `--schemata` run): the body mutant was **Killed
 [schemata]** via one driver run (206 ms), the default-value mutant
@@ -198,13 +198,13 @@ main runs):
 Watch: `--watch --schemata --weak` prints that both flags are
 ignored in watch mode and runs the classic path (verified).
 
-Batch 8 (2026-11-21, this VM): `--jobs` differential on the
+Batch 8 (2026-11-21, the development machine): `--jobs` differential on the
 example (fresh copies, cold cache) — jobs=1 and jobs=4 both
 27/3/1 (27 killed by driver runs, 3 re-verified, 0 flips), with
 reports identical modulo per-mutant durations; walls 41.0 s vs
 40.4 s. The ~13 s of one-time driver compiles and the serial
 classic re-verifications bound what evaluation parallelism can
-win here, and this VM's ~1.5 shared CPUs leave little headroom
+win here, and the development machine's ~1.5 shared CPUs leave little headroom
 for the rest: the 30 driver runs' summed durations grow from
 2,939 ms (jobs=1) to 12,696 ms (jobs=4) — the same work,
 overlapped and contending. On multi-core hardware the

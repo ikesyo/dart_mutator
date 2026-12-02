@@ -55,14 +55,14 @@ and the report carries the first new error as its `statusReason`.
 The file is always restored. A mutant the analyzer accepts is never
 flagged — it is judged by the tests, as before.
 
-Measured on this VM (example run below): **27.9 ms per pre-check**
+Measured on the development machine (example run below): **27.9 ms per pre-check**
 on average vs **1234 ms per selected-file test run** — about 44x
 cheaper. The first resolution of a run pays a one-off context setup
 cost (~4 s).
 
 ## Measured results
 
-Batch 2 (2026-11-20, Dart SDK 3.13.3, this VM):
+Batch 2 (2026-11-20, Dart SDK 3.13.3, the development machine):
 
 Pre-run compile check:
 

@@ -234,7 +234,7 @@ CLI's. Watch mode uses it too (the entrypoint is excluded from
 watch's change detection, so its create/delete cycle never
 looks like an edit).
 
-Measured effect (batch 9, this VM, cold cache — full records
+Measured effect (batch 9, the development machine, cold cache — full records
 in [verification.md](verification.md)): the saving is the
 per-suite compile/startup overhead beyond the first suite, so
 it grows with the number of selected files per mutant and
@@ -276,7 +276,7 @@ The cache lives in `<target>/.dart_mutator/cache.json`.
 
 ## Measured results
 
-Batch 1 (2026-11-20, Dart SDK 3.13.3, this VM):
+Batch 1 (2026-11-20, Dart SDK 3.13.3, the development machine):
 
 Position independence (from the pre-batch-1 measurements, still
 covered by unit tests and the unchanged identity scheme):
@@ -290,7 +290,7 @@ covered by unit tests and the unchanged identity scheme):
   changes the function hash. Insert above the whole declaration,
   doc comment included.
 
-Cache granularity (scratch copy of `example/`, cache carried over):
+Cache granularity (temporary copy of `example/`, cache carried over):
 
 - Appending a comment to `test/tax_test.dart`: **reused 11 /
   executed 4** — only the tax mutants re-ran; the pricing mutants,
@@ -298,7 +298,7 @@ Cache granularity (scratch copy of `example/`, cache carried over):
 - Then appending a comment to `test/pricing_test.dart`: **reused 4 /
   executed 11** — the inverse.
 
-Baseline (scratch copy with one expectation deliberately broken):
+Baseline (temporary copy with one expectation deliberately broken):
 
 - Run with `--force` aborts with **exit code 4** and
   `BASELINE FAILED: ...` on stderr, prints no verdicts, writes no
@@ -310,7 +310,7 @@ Thresholds (cached run on `example/`, score 86.7%):
   stderr), exit 1.
 - `--threshold-break 80`: gate **PASS**, exit 1 (survivors present).
 
-Watch (scratch copy, scripted):
+Watch (temporary copy, scripted):
 
 - Session 1: first run reused 15; editing `bonusPoints`
   (`return amount + 10;` -> `return (amount + 10);`) triggered a
@@ -321,19 +321,19 @@ Watch (scratch copy, scripted):
   extra 15 s). SIGINT stopped the watcher cleanly
   (`[watch] stopped`) and no mutant was left in the lib file.
 
-Diff-driven regression (git-initialised scratch copy, one-line edit
+Diff-driven regression (git-initialised temporary copy, one-line edit
 to the `applyDiscount` return line):
 
-- `dart_mutator <scratch> --since HEAD`: **1 mutant considered**
+- `dart_mutator <dir> --since HEAD`: **1 mutant considered**
   (`ArithmeticOperator * -> /` on the changed line), baseline ran its
   1 selected test file, executed 1, killed 1, exit 0.
 
 Batch 2:
 
-Diff-driven + select-tests (git-initialised scratch copy, one-line
+Diff-driven + select-tests (git-initialised temporary copy, one-line
 edit parenthesising `bonusPoints`' return):
 
-- `dart_mutator <scratch> --since HEAD`: **1 mutant considered**,
+- `dart_mutator <dir> --since HEAD`: **1 mutant considered**,
   executed 1, killed 1, exit 0.
 
 (The select-tests half of this measurement is in [reporting.md](reporting.md).)

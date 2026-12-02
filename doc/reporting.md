@@ -102,7 +102,7 @@ is in [plugins.md](plugins.md#reporter-plugins-subprocess--json).
 
 ## Measured results
 
-Batch 1 (2026-11-20, Dart SDK 3.13.3, this VM):
+Batch 1 (2026-11-20, Dart SDK 3.13.3, the development machine):
 
 Agent reporter (cached run on `example/`):
 
@@ -113,12 +113,12 @@ Agent reporter (cached run on `example/`):
 
 Batch 2 (the select-tests bullet is from the same diff-driven measurement whose `--since` half is in [execution.md](execution.md)):
 
-- `dart_mutator select-tests <scratch> --since HEAD`: outputs
+- `dart_mutator select-tests <dir> --since HEAD`: outputs
   exactly `test/pricing_test.dart` (group 1, kills 1, covers 1);
   the tax and stats test files are excluded. `--format json` shows
   `usedRunData: true` with the same single group-1 entry.
 
-Kill matrix (scratch copy of `example/` extended with two extra
+Kill matrix (temporary copy of `example/` extended with two extra
 pricing test files asserting the same `applyDiscount` case and one
 deliberately weak tax test file that runs the code but asserts
 almost nothing; `--kill-matrix --force`, ~83 s):

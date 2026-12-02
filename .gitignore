@@ -1,10 +1,13 @@
 .dart_tool/
 .dart_mutator/
 reports/
-example-scratch/
 pubspec.lock
 example/pubspec.lock
 example/.dart_tool/
 example/.dart_mutator/
 example/reports/
 example_flutter/build/
+example_flutter/pubspec.lock
+example_flutter/.dart_tool/
+example_flutter/.dart_mutator/
+example_flutter/reports/

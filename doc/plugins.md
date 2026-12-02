@@ -113,10 +113,10 @@ current directory.
 
 ## Measured results
 
-Batch 5 (2026-11-20, Dart SDK 3.13.3, this VM):
+Batch 5 (2026-11-20, Dart SDK 3.13.3, the development machine):
 
 Mutator plugin run (`example_plugin/tool/run_with_plugin.dart` on
-a scratch copy of `example/`):
+a temporary copy of `example/`):
 
 - The integer-literal plugin produced **9 mutants from 9
   proposals, 0 skipped** (5 in pricing.dart, 3 in stats.dart, 1 in
@@ -134,8 +134,8 @@ a scratch copy of `example/`):
 - Second plugin run: **reused 40 / executed 0** — plugin verdicts
   are cached under their namespaced ids like built-in ones.
 
-Pre-check on plugin mutants (scratch fixture
-`int answer() => 41 + 1;` plus a scratch plugin replacing integer
+Pre-check on plugin mutants (temporary fixture
+`int answer() => 41 + 1;` plus a temporary plugin replacing integer
 literals with a string literal): both plugin mutants
 (`stringify:IntToString`) were classified **CompileError by the
 pre-run analyzer check** — `prechecked: 2`, and the only executed
