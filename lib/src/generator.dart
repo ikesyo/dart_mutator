@@ -579,8 +579,28 @@ void _nullCoalesceMutants(
     offset: node.offset,
     length: node.length,
     mutatedNode: node,
-    typeChangingOperand: !_sameStaticType(wholeType, rightType),
+    typeChangingOperand: !_sameStaticType(wholeType, rightType) ||
+        _isCoercedIntLiteral(node.rightOperand),
   );
+}
+
+/// Whether [operand] (the right operand of a `??`) is an integer
+/// literal the `??` itself coerced to double: when the left
+/// operand's type is double, an integer literal on the right is
+/// treated as a double literal, so its static type here reads
+/// `double` — but as a standalone replacement (the classic
+/// mutant, a schemata branch) it is an `int` again, and member
+/// dispatch on the result can differ. The type-identity check
+/// cannot see this from the static types alone, so it is flagged
+/// explicitly. (The left operand needs no such check: its only
+/// coercion source is the whole expression's context, which a
+/// replacement keeps.)
+bool _isCoercedIntLiteral(Expression operand) {
+  if (operand.staticType?.isDartCoreDouble != true) return false;
+  if (operand is IntegerLiteral) return true;
+  return operand is PrefixExpression &&
+      operand.operator.type == TokenType.MINUS &&
+      operand.operand is IntegerLiteral;
 }
 
 /// Whether resolved types prove [a] and [b] are the very same
