@@ -192,10 +192,14 @@ CaseEnumeration enumerateTestCases(String file, String source) {
 }
 
 /// Whether [mutant] can have case-level coverage: exactly the
-/// probe-eligible mutants (side-effect-free binary-expression sites
-/// outside const contexts), because case reach is collected with the
-/// weak-mutation probes. All other mutants keep file-level
-/// coveredBy/killedBy.
+/// weak-eligible mutants (side-effect-free binary-expression sites
+/// outside const contexts, and no type-changing operand swap),
+/// because case reach is collected with the weak-mutation probes.
+/// All other mutants keep file-level coveredBy/killedBy. (The
+/// runner additionally keeps equivalence-proven mutants out of
+/// the probe set: they are never judged, so collecting reach for
+/// them would only evaluate their replacements and pollute the
+/// coverage cache with their ids.)
 bool coverageEligible(Mutant mutant) => weakEligible(mutant);
 
 /// Cached per-(lib file, test file) coverage: which cases reach

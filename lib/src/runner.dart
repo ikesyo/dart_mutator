@@ -988,8 +988,17 @@ Future<RunSummary> _run(
         log?.call('  $file: $notProbed mutant(s) have no coverage '
             'probe point and are judged at file level');
       }
+      // Equivalence-proven mutants are excluded from the probe
+      // set even though they are coverage-eligible by shape: they
+      // are classified without execution, and probing one would
+      // evaluate its replacement during collection (a getter's
+      // side effects would run an extra time) and write its id
+      // into the coverage cache for a mutant that is never judged.
       final probedAll = all
-          .where((m) => m.file == file && coverageEligible(m))
+          .where((m) =>
+              m.file == file &&
+              coverageEligible(m) &&
+              m.equivalentReason == null)
           .toList();
       if (probedAll.isNotEmpty) {
         final fresh = <String, FileCoverage>{};

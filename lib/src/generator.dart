@@ -140,10 +140,15 @@ List<Mutant> generateMutantsFromUnit(
       required AstNode mutatedNode,
       bool expressionSite = true,
       String? equivalentReason,
+      bool typeChangingOperand = false,
+      AstNode? pathNode,
+      List<AstNode>? pathChain,
     }) {
-      final scope = _enclosingScope(chain, filePath);
+      final effectiveChain = pathChain ?? chain;
+      final scope = _enclosingScope(effectiveChain, filePath);
       if (scope == null) return; // outside any function/method: skip
-      final astPath = _astPath(scope.functionNode, mutatedNode, chain);
+      final astPath = _astPath(
+          scope.functionNode, pathNode ?? mutatedNode, effectiveChain);
       final id = '${scope.scopePath}|$astPath|$mutatorName|'
           '$original->$replacement';
       final loc = lineInfo.getLocation(offset);
@@ -175,6 +180,7 @@ List<Mutant> generateMutantsFromUnit(
             isSideEffectFreeOperand(mutatedNode.rightOperand),
         expressionSite: expressionSite,
         equivalentReason: equivalentReason,
+        typeChangingOperand: typeChangingOperand,
       ));
     }
 
@@ -273,7 +279,7 @@ List<Mutant> generateMutantsFromUnit(
         );
       }
     } else if (node is CascadeExpression) {
-      _callRemovalMutants(node, addMutant, source);
+      _callRemovalMutants(node, chain, addMutant, source);
     }
 
     for (final child in node.childEntities.whereType<AstNode>()) {
@@ -282,7 +288,7 @@ List<Mutant> generateMutantsFromUnit(
   }
 
   visit(unit, const []);
-  return mutants;
+  return _deduplicateEdits(mutants);
 }
 
 typedef _AddMutant = void Function({
@@ -294,7 +300,37 @@ typedef _AddMutant = void Function({
   required AstNode mutatedNode,
   bool expressionSite,
   String? equivalentReason,
+  bool typeChangingOperand,
+  AstNode? pathNode,
+  List<AstNode>? pathChain,
 });
+
+/// Generation-level deduplication on the actual edit (offset,
+/// length, replacement): two mutators can propose the
+/// byte-identical program change — `return x ?? 0;` yields
+/// `ReturnValue` -> `0` and `NullCoalesce` keep-right over the
+/// same span — and one edit must be one mutant, or the same
+/// verdict ends up weighted twice under two ids. The first
+/// proposer wins, except that an equivalence proof from any
+/// proposer is kept: the edit is the same program change, so a
+/// proof about it applies to the mutant as a whole.
+List<Mutant> _deduplicateEdits(List<Mutant> mutants) {
+  final indexByEdit = <(int, int, String), int>{};
+  final deduped = <Mutant>[];
+  for (final mutant in mutants) {
+    final key =
+        (mutant.offset, mutant.offset + mutant.length, mutant.replacement);
+    final existing = indexByEdit[key];
+    if (existing == null) {
+      indexByEdit[key] = deduped.length;
+      deduped.add(mutant);
+    } else if (deduped[existing].equivalentReason == null &&
+        mutant.equivalentReason != null) {
+      deduped[existing] = mutant;
+    }
+  }
+  return deduped;
+}
 
 /// Type-aware mutants on method calls: member swaps from
 /// [_memberSwaps] plus `abs()` removal on num receivers
@@ -363,7 +399,20 @@ void _typedPropertyMutants(Expression? target, SimpleIdentifier property,
 /// type parameter with a nullable bound, an unresolved type)
 /// returns false — equivalence claims must be certain, because a
 /// wrong one would hide a killable mutant as `Ignored`.
-bool isProvablyNonNullable(DartType? type) {
+///
+/// Extension types are the subtle case: `extension type E(int? v)`
+/// carries no `?` suffix, yet `E(null)` wraps null and behaves
+/// nullably at runtime (`?.` short-circuits, `??` falls through,
+/// `!` throws). An extension type is therefore only as
+/// non-nullable as its *representation* type, with the use's type
+/// arguments substituted for the extension type's parameters —
+/// and a type parameter bounded by such an extension type
+/// (`T extends E`) inherits the answer through its bound.
+bool isProvablyNonNullable(DartType? type) =>
+    _isProvablyNonNullable(type, const {});
+
+bool _isProvablyNonNullable(
+    DartType? type, Map<TypeParameterElement, DartType> substitution) {
   if (type == null) return false;
   if (type is DynamicType ||
       type is VoidType ||
@@ -374,10 +423,36 @@ bool isProvablyNonNullable(DartType? type) {
   if (type.nullabilitySuffix != NullabilitySuffix.none) return false;
   final futureOrArgument = _futureOrValueType(type);
   if (futureOrArgument != null) {
-    return isProvablyNonNullable(futureOrArgument);
+    return _isProvablyNonNullable(futureOrArgument, substitution);
   }
-  if (type is TypeParameterType) return isProvablyNonNullable(type.bound);
+  if (type is TypeParameterType) {
+    final substituted = substitution[type.element];
+    if (substituted != null) {
+      // The substituted type is written in the caller's scope, so
+      // its own type parameters are not the extension type's.
+      return _isProvablyNonNullable(substituted, const {});
+    }
+    return _isProvablyNonNullable(type.bound, substitution);
+  }
+  final element = type.element;
+  if (type is InterfaceType && element is ExtensionTypeElement) {
+    return _isProvablyNonNullable(element.representation.type,
+        _extensionSubstitution(type, element));
+  }
   return true;
+}
+
+/// The substitution of an extension type use's type arguments for
+/// the extension type element's own type parameters, used when
+/// recursing into the representation type (which is written in
+/// terms of the element's parameters).
+Map<TypeParameterElement, DartType> _extensionSubstitution(
+    InterfaceType type, ExtensionTypeElement element) {
+  return {
+    for (var i = 0; i < element.typeParameters.length; i++)
+      if (i < type.typeArguments.length)
+        element.typeParameters[i]: type.typeArguments[i],
+  };
 }
 
 /// The value type `T` when [type] is `FutureOr<T>`, else null.
@@ -395,14 +470,30 @@ DartType? _futureOrValueType(DartType type) {
 
 /// Whether resolved types prove [type] admits null as a value:
 /// a `?` suffix, `dynamic`, the Null type itself, or a
-/// `FutureOr`/type parameter whose deciding type admits it.
-bool typeAdmitsNull(DartType? type) {
+/// `FutureOr`/type parameter whose deciding type admits it. An
+/// extension type admits null exactly when its representation
+/// type does (see [isProvablyNonNullable]).
+bool typeAdmitsNull(DartType? type) => _typeAdmitsNull(type, const {});
+
+bool _typeAdmitsNull(
+    DartType? type, Map<TypeParameterElement, DartType> substitution) {
   if (type == null) return false;
   if (type is DynamicType || type.isDartCoreNull) return true;
   if (type.nullabilitySuffix == NullabilitySuffix.question) return true;
   final futureOrArgument = _futureOrValueType(type);
-  if (futureOrArgument != null) return typeAdmitsNull(futureOrArgument);
-  if (type is TypeParameterType) return typeAdmitsNull(type.bound);
+  if (futureOrArgument != null) {
+    return _typeAdmitsNull(futureOrArgument, substitution);
+  }
+  if (type is TypeParameterType) {
+    final substituted = substitution[type.element];
+    if (substituted != null) return _typeAdmitsNull(substituted, const {});
+    return _typeAdmitsNull(type.bound, substitution);
+  }
+  final element = type.element;
+  if (type is InterfaceType && element is ExtensionTypeElement) {
+    return _typeAdmitsNull(element.representation.type,
+        _extensionSubstitution(type, element));
+  }
   return false;
 }
 
@@ -440,13 +531,27 @@ void _nullAwareAccessMutant({
 /// one mutant per kept side, spanning the whole expression. When
 /// the left operand's static type is provably non-nullable, the
 /// keep-left mutant is provably equivalent (`a ?? b` is then just
-/// `a`) and is marked as such. The keep-right mutant is *never*
-/// equivalence-skipped: with a non-nullable `a` the original still
-/// evaluates to `a`, so keeping only `b` is a genuine, killable
-/// change (e.g. `x ?? 3` -> `3` dies to any test with `x != 3`).
+/// `a`) and is marked as such — but only when the kept operand's
+/// static type is also *identical* to the whole expression's
+/// static type: `(1 ?? 2.5)` has type `num` while the kept `1`
+/// has type `int`, and member lookup on the result (extension
+/// resolution) dispatches on that static type, so a test can
+/// distinguish the two even though the right operand is dead.
+/// The keep-right mutant is *never* equivalence-skipped: with a
+/// non-nullable `a` the original still evaluates to `a`, so
+/// keeping only `b` is a genuine, killable change (e.g. `x ?? 3`
+/// -> `3` dies to any test with `x != 3`).
+///
+/// Either mutant whose kept operand's static type is not proven
+/// identical to the whole expression's is flagged
+/// [Mutant.typeChangingOperand]: schemata and weak probing would
+/// observe it through the original expression's type rather than
+/// the operand's, so only the classic path judges it.
 void _nullCoalesceMutants(
     BinaryExpression node, _AddMutant addMutant, String source) {
   final leftType = node.leftOperand.staticType;
+  final rightType = node.rightOperand.staticType;
+  final wholeType = node.staticType;
   final leftNonNullable = isProvablyNonNullable(leftType);
   final whole = source.substring(node.offset, node.end);
   addMutant(
@@ -457,12 +562,14 @@ void _nullCoalesceMutants(
     offset: node.offset,
     length: node.length,
     mutatedNode: node,
-    equivalentReason: leftNonNullable
+    equivalentReason: leftNonNullable && _sameStaticType(wholeType, leftType)
         ? 'equivalent: left operand has non-nullable type '
-            '${leftType!.getDisplayString()}, so ?? never evaluates '
-            'its right operand and the expression is just the left '
-            'operand'
+            '${leftType!.getDisplayString()}, identical to the '
+            'static type of the whole ?? expression, so ?? never '
+            'evaluates its right operand and the expression is '
+            'just the left operand'
         : null,
+    typeChangingOperand: !_sameStaticType(wholeType, leftType),
   );
   addMutant(
     mutatorName: 'NullCoalesce',
@@ -472,8 +579,15 @@ void _nullCoalesceMutants(
     offset: node.offset,
     length: node.length,
     mutatedNode: node,
+    typeChangingOperand: !_sameStaticType(wholeType, rightType),
   );
 }
+
+/// Whether resolved types prove [a] and [b] are the very same
+/// static type. Unknown types (syntactic generation) prove
+/// nothing, so this is false when either side is unresolved.
+bool _sameStaticType(DartType? a, DartType? b) =>
+    a != null && b != null && a == b;
 
 /// `StatementRemoval` (batch 11): deletes an expression statement
 /// whose expression is an invocation — a side-effect call made for
@@ -515,10 +629,29 @@ void _statementRemovalMutant(ExpressionStatement node,
 /// expression's type and shape — the Dart analogue of dropping a
 /// call. Like [StatementRemoval] this is not an expression site:
 /// the classic path judges it.
-void _callRemovalMutants(
-    CascadeExpression node, _AddMutant addMutant, String source) {
+///
+/// Two sections need care:
+/// - The id's AST path reaches the *section*, not the cascade:
+///   two identical sections of one cascade
+///   (`..step()..reset()..step()`) share the cascade's path, the
+///   original text and the replacement, so keying the id on the
+///   cascade would give both removals a single id — one verdict
+///   cache entry and one accept-list entry for two different
+///   edits.
+/// - The first section of a null-shorting cascade
+///   (`x?..a()..b()`) is never removed: its `?..` guards *every*
+///   section, so deleting it would drop the guard for the rest
+///   (the remainder would run on a null target, or stop
+///   compiling). Later sections are safe — the guard stays on
+///   whichever section becomes first.
+void _callRemovalMutants(CascadeExpression node, List<AstNode> chain,
+    _AddMutant addMutant, String source) {
   for (final section in node.cascadeSections) {
     if (section is! MethodInvocation) continue;
+    if (node.isNullAware &&
+        identical(section, node.cascadeSections.first)) {
+      continue;
+    }
     addMutant(
       mutatorName: 'CallRemoval',
       original: source.substring(section.offset, section.end),
@@ -527,6 +660,8 @@ void _callRemovalMutants(
       length: section.length,
       mutatedNode: node,
       expressionSite: false,
+      pathNode: section,
+      pathChain: [...chain, section],
     );
   }
 }
@@ -591,6 +726,11 @@ void _returnValueMutants(
   final original = source.substring(expression.offset, expression.end);
   for (final constant in constants) {
     if (constant == original) continue; // already that constant
+    // Also a no-op when the expression is a literal with the same
+    // *value* under a different spelling (`return "";` vs the
+    // `''` constant): comparing source text alone would emit a
+    // mutant that only changes the quote style.
+    if (_literalEqualsConstant(expression, constant)) continue;
     addMutant(
       mutatorName: 'ReturnValue',
       original: original,
@@ -619,9 +759,8 @@ List<String> _returnValueConstants(DartType returnType, bool isAsync) {
     }
   }
   final constants = <String>[];
-  if (typeAdmitsNull(effective)) constants.add('null');
-  // A type parameter admits no concrete constant in general (only
-  // null, handled above, when its bound/suffix allows it).
+  if (_returnAdmitsNullConstant(effective)) constants.add('null');
+  // A type parameter admits no concrete constant in general.
   if (effective is TypeParameterType) return constants;
   if (effective.isDartCoreInt ||
       effective.isDartCoreDouble ||
@@ -637,6 +776,73 @@ List<String> _returnValueConstants(DartType returnType, bool isAsync) {
     constants.add('{}');
   }
   return constants;
+}
+
+/// Whether `null` may replace a returned expression of [type]:
+/// the type must admit null for *every* instantiation. A bare
+/// type parameter never qualifies — `T identity<T>(T x) => x` has
+/// the implicit bound `Object?`, yet `T` may be instantiated with
+/// `int`, to which null is not assignable; a nullable bound
+/// permits a nullable type argument, it does not make null
+/// assignable to all of them. `T?` does qualify: its values are
+/// `T` values or null whatever `T` is.
+bool _returnAdmitsNullConstant(DartType type) {
+  if (type is TypeParameterType) {
+    return type.nullabilitySuffix == NullabilitySuffix.question;
+  }
+  final futureOrArgument = _futureOrValueType(type);
+  if (futureOrArgument != null) {
+    return _returnAdmitsNullConstant(futureOrArgument);
+  }
+  return typeAdmitsNull(type);
+}
+
+/// A comparable tag for the *value* of a simple literal
+/// [expression], or null when the expression is not a simple
+/// literal with a statically known value (an interpolated string,
+/// a non-empty collection, any non-literal). Numbers are tagged
+/// by value, so `0` and `0.0` agree; strings by their resolved
+/// value, so quote style and escapes do not matter.
+String? _literalValueTag(Expression expression) {
+  if (expression is NullLiteral) return 'null';
+  if (expression is IntegerLiteral) {
+    final value = expression.value;
+    return value == null ? null : 'num:${value.toDouble()}';
+  }
+  if (expression is DoubleLiteral) return 'num:${expression.value}';
+  if (expression is BooleanLiteral) return 'bool:${expression.value}';
+  if (expression is StringLiteral) {
+    final value = expression.stringValue;
+    return value == null ? null : 'str:$value';
+  }
+  if (expression is ListLiteral) {
+    return expression.elements.isEmpty ? 'emptyList' : null;
+  }
+  if (expression is SetOrMapLiteral) {
+    return expression.elements.isEmpty ? 'emptyMap' : null;
+  }
+  return null;
+}
+
+/// The value tag (see [_literalValueTag]) of a `ReturnValue`
+/// constant.
+String _constantValueTag(String constant) => switch (constant) {
+      'null' => 'null',
+      '0' => 'num:0.0',
+      "''" => 'str:',
+      'true' => 'bool:true',
+      'false' => 'bool:false',
+      '[]' => 'emptyList',
+      '{}' => 'emptyMap',
+      _ => constant,
+    };
+
+/// Whether [expression] is a simple literal whose value equals
+/// the `ReturnValue` [constant]'s value, making the replacement
+/// a no-op regardless of spelling.
+bool _literalEqualsConstant(Expression expression, String constant) {
+  final tag = _literalValueTag(expression);
+  return tag != null && tag == _constantValueTag(constant);
 }
 
 /// Convenience for callers holding a [ResolvedUnitResult]: generate

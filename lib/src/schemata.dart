@@ -26,14 +26,33 @@ const probeFileEnvVar = 'DART_MUTATOR_PROBE_FILE';
 /// contexts. (All built-in mutators produce expression sites; a
 /// plugin mutant does only when its proposal span is exactly one
 /// expression node — see [Mutant.expressionSite].)
+///
+/// Type-changing operand replacements ([Mutant.typeChangingOperand])
+/// are excluded: the conditional the site becomes is typed by the
+/// *combined* branch types, so member lookup on its result —
+/// extension resolution above all — can dispatch differently from
+/// the classic mutant, whose result carries the operand's own
+/// static type. Schemata could then report (and cache) a kill the
+/// classic path would not produce.
 bool schemataEligible(Mutant mutant) =>
-    !mutant.inConstContext && mutant.expressionSite;
+    !mutant.inConstContext &&
+    mutant.expressionSite &&
+    !mutant.typeChangingOperand;
 
 /// Whether [mutant] can take part in weak-mutation probing: a
 /// probe-eligible binary-expression mutant (side-effect-free
 /// operands, see [Mutant.probeEligible]) outside a const context.
+/// Type-changing operand replacements are excluded for the same
+/// reason as in [schemataEligible]: the probe compares values
+/// inside the original program, whose static type at the site is
+/// the original expression's, so a swap that changes that type is
+/// not faithfully observable there. Mutants that stay eligible
+/// are still protected by the probe's runtime-type comparison
+/// (see [probeSupportCode]).
 bool weakEligible(Mutant mutant) =>
-    mutant.probeEligible && !mutant.inConstContext;
+    mutant.probeEligible &&
+    !mutant.inConstContext &&
+    !mutant.typeChangingOperand;
 
 /// One rewrite site: a source span holding one or more mutants (on
 /// the same expression node) plus the sites nested inside it.
@@ -130,10 +149,16 @@ String instrumentWithSchemata(
 /// The code injected after a lib file's directives for weak probing:
 /// a prefixed `dart:io` import and the probe helper. The helper
 /// returns the original value; when the original and mutated values
-/// differ (`==`) it records the site as infected, and every call
-/// records the site as reached. Each (kind, site) pair is written at
-/// most once per process (in-memory set), as `R<site>` / `I<site>`
-/// lines appended synchronously to the file named by the
+/// differ it records the site as infected, and every call records
+/// the site as reached. "Differ" means `!=` *or a different runtime
+/// type*: `1 == 1.0` holds for int/double, yet the two are
+/// observably different values (a test may assert `is int`), so
+/// value equality alone would let a killable mutant look
+/// uninfected. A runtime-type difference can only over-report
+/// infection — the mutant then runs classically — never hide it.
+/// Each (kind, site) pair is written at most once per process
+/// (in-memory set), as `R<site>` / `I<site>` lines appended
+/// synchronously to the file named by the
 /// [probeFileEnvVar] environment variable.
 ///
 /// The mutated parameter is typed `Object?`, not `T`: a mutant whose
@@ -154,7 +179,10 @@ final String \$dartMutatorProbePath =
 
 T $probeFunction<T>(int site, T original, Object? mutated) {
   if (\$dartMutatorProbePath.isNotEmpty) {
-    final kind = original == mutated ? 'R\$site' : 'I\$site';
+    final kind = original == mutated &&
+            original.runtimeType == mutated.runtimeType
+        ? 'R\$site'
+        : 'I\$site';
     if (\$dartMutatorProbeSeen.add(kind)) {
       $probeIoPrefix.File(\$dartMutatorProbePath).writeAsStringSync(
           '\$kind\\n',

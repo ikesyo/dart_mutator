@@ -45,6 +45,7 @@ class Mutant {
     required this.probeEligible,
     this.expressionSite = true,
     this.equivalentReason,
+    this.typeChangingOperand = false,
   });
 
   /// Position-independent identity:
@@ -136,6 +137,21 @@ class Mutant {
   /// set on the resolved generation path — syntactic generation
   /// proves nothing.
   final String? equivalentReason;
+
+  /// True when this mutant replaces a whole expression by one of
+  /// its operands and the operand's static type is not *proven
+  /// identical* to the whole expression's static type. Only the
+  /// `NullCoalesce` operand replacements set this, whenever
+  /// resolved types cannot prove the two types equal — syntactic
+  /// generation included, since it proves nothing. The swap then
+  /// changes the static type the surrounding code sees: schemata's
+  /// runtime conditional resolves member lookup (extensions)
+  /// against the combined branch type rather than the operand's,
+  /// and a weak probe compares values inside the original program,
+  /// where such a swap is not faithfully observable either. Both
+  /// modes exclude these mutants and the classic path judges them
+  /// (see `schemataEligible` / `weakEligible`).
+  final bool typeChangingOperand;
 
   /// The original expression node's source text within [source].
   String originalExpression(String source) =>
