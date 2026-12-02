@@ -146,6 +146,71 @@ B make(B b) => b..step()..reset()..step();
           hasLength(3));
     });
 
+    test('same-named methods of two extension types get distinct '
+        'ids: the scope names the extension type', () {
+      final mutants = generateMutants('lib/run.dart', '''
+class B {
+  B step() => this;
+}
+
+extension type A(B b) {
+  void run() {
+    b..step();
+  }
+}
+
+extension type C(B b) {
+  void run() {
+    b..step();
+  }
+}
+''');
+      final removals = mutants
+          .where((m) => m.mutatorName == 'CallRemoval')
+          .toList();
+      expect(removals, hasLength(2));
+      expect(removals.map((m) => m.scopePath).toSet(),
+          {'lib/run.dart::A::run', 'lib/run.dart::C::run'},
+          reason: 'without the extension type in the scope both '
+              'ids start with lib/run.dart::run and the identical '
+              'method-relative path and edit text make them equal');
+      expect(removals.map((m) => m.id).toSet(), hasLength(2));
+    });
+
+    test('same-named local functions in distinct outer functions '
+        'get distinct ids: the scope names the outer function', () {
+      final mutants = generateMutants('lib/run.dart', '''
+class B {
+  B step() => this;
+}
+
+void outer1() {
+  void inner() {
+    B()..step();
+  }
+
+  inner();
+}
+
+void outer2() {
+  void inner() {
+    B()..step();
+  }
+
+  inner();
+}
+''');
+      final removals = mutants
+          .where((m) => m.mutatorName == 'CallRemoval')
+          .toList();
+      expect(removals, hasLength(2));
+      expect(removals.map((m) => m.scopePath).toSet(), {
+        'lib/run.dart::outer1::inner',
+        'lib/run.dart::outer2::inner',
+      });
+      expect(removals.map((m) => m.id).toSet(), hasLength(2));
+    });
+
     test('the first section of a null-shorting cascade is kept: '
         'its ?.. guards the remaining sections', () {
       final mutants = generateMutants('lib/run.dart', '''
@@ -266,12 +331,38 @@ double retZeroDouble() {
   return 0.0;
 }
 
+num retZeroNum() {
+  return 0.0;
+}
+
+List<int> retConstTypedEmpty() {
+  return const <int>[];
+}
+
+List<int> retPlainEmpty() {
+  return [];
+}
+
 int dedupCoalesce(int? x) {
+  return x ?? 0;
+}
+
+num dedupCoalesceNum(double? x) {
   return x ?? 0;
 }
 
 T? retGenericNullable<T>(T v) {
   return v;
+}
+
+extension type ExtNullableRep(int? v) {}
+
+ExtNullableRep retExtNullable(ExtNullableRep x) {
+  return x;
+}
+
+ExtNullableRep? retExtNullableSuffix(ExtNullableRep x) {
+  return x;
 }
 
 class Service {
@@ -339,13 +430,43 @@ class Service {
       expect(replacementsFor('identityBare'), isEmpty);
     });
 
+    test('an extension type over a nullable representation gets '
+        'no null mutant: null is not assignable to it', () {
+      // E(int? v) *values* can wrap null, but `return null;`
+      // does not compile for a declared return type of E — the
+      // assignability question follows the type's own suffix,
+      // not its representation type.
+      expect(replacementsFor('retExtNullable'), isEmpty);
+      // Written with a suffix, null is assignable again; int?
+      // (retNullableInt, above) likewise keeps its null mutant.
+      expect(replacementsFor('retExtNullableSuffix'), ['null']);
+    });
+
     test('a literal with the constant\'s value is a no-op even '
         'under a different spelling', () {
       // `return "";` vs the '' constant: only the quote style
       // would change.
       expect(replacementsFor('retDoubleQuotedEmpty'), isEmpty);
-      // `return 0.0;` vs the 0 constant: the same value.
+      // `return 0.0;` in a double function vs the 0 constant:
+      // the int is coerced back to the very same double.
       expect(replacementsFor('retZeroDouble'), isEmpty);
+      // A plain empty list literal vs the [] constant.
+      expect(replacementsFor('retPlainEmpty'), isEmpty);
+    });
+
+    test('a double literal in a num function is NOT a no-op for '
+        'the 0 constant: the value\'s type is observable', () {
+      // `num f() { return 0.0; }` -> `return 0;` flips
+      // `f() is int` from false to true, so the mutant is real
+      // and must be emitted.
+      expect(replacementsFor('retZeroNum'), ['0']);
+    });
+
+    test('a const typed empty list is NOT a no-op for the [] '
+        'constant: constness and typing are observable', () {
+      // `return const <int>[];` -> `return [];` yields a mutable
+      // list where the original rejects add().
+      expect(replacementsFor('retConstTypedEmpty'), ['[]']);
     });
 
     test('byte-identical edits from two mutators are one mutant', () {
@@ -368,6 +489,29 @@ class Service {
               m.functionName == 'dedupCoalesce' &&
               m.mutatorName == 'NullCoalesce'),
           hasLength(1));
+    });
+
+    test('dedup merges a later proposer\'s classic-only routing '
+        'restriction into the kept mutant', () {
+      // `num f(double? x) { return x ?? 0; }`: ReturnValue
+      // proposes 0 first; NullCoalesce keep-right proposes the
+      // same edit flagged type-changing (an int kept where the
+      // expression is num). The merged mutant keeps the first
+      // proposer's id but must keep the restriction — otherwise
+      // it stays schemata/weak-eligible and a type-changing swap
+      // gets judged by a non-classic path.
+      final zeros = mutants
+          .where((m) =>
+              m.functionName == 'dedupCoalesceNum' &&
+              m.original == 'x ?? 0' &&
+              m.replacement == '0')
+          .toList();
+      expect(zeros, hasLength(1));
+      expect(zeros.single.mutatorName, 'ReturnValue',
+          reason: 'the first proposer\'s id is kept');
+      expect(zeros.single.typeChangingOperand, isTrue);
+      expect(schemataEligible(zeros.single), isFalse);
+      expect(weakEligible(zeros.single), isFalse);
     });
 
     test('a return inside a closure belongs to the closure', () {

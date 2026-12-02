@@ -311,9 +311,12 @@ typedef _AddMutant = void Function({
 /// `ReturnValue` -> `0` and `NullCoalesce` keep-right over the
 /// same span — and one edit must be one mutant, or the same
 /// verdict ends up weighted twice under two ids. The first
-/// proposer wins, except that an equivalence proof from any
-/// proposer is kept: the edit is the same program change, so a
-/// proof about it applies to the mutant as a whole.
+/// proposer's mutant is kept, *including its id*; the routing
+/// metadata of every proposer is merged into it (see
+/// [Mutant.withMergedRouting]): a `typeChangingOperand`
+/// restriction or an equivalence proof contributed by any
+/// proposer describes the edit as a whole, so dropping the
+/// duplicate mutant must not drop its restrictions.
 List<Mutant> _deduplicateEdits(List<Mutant> mutants) {
   final indexByEdit = <(int, int, String), int>{};
   final deduped = <Mutant>[];
@@ -324,9 +327,8 @@ List<Mutant> _deduplicateEdits(List<Mutant> mutants) {
     if (existing == null) {
       indexByEdit[key] = deduped.length;
       deduped.add(mutant);
-    } else if (deduped[existing].equivalentReason == null &&
-        mutant.equivalentReason != null) {
-      deduped[existing] = mutant;
+    } else {
+      deduped[existing] = deduped[existing].withMergedRouting(mutant);
     }
   }
   return deduped;
@@ -542,15 +544,15 @@ void _nullAwareAccessMutant({
 /// keeping only `b` is a genuine, killable change (e.g. `x ?? 3`
 /// -> `3` dies to any test with `x != 3`).
 ///
-/// Either mutant whose kept operand's static type is not proven
-/// identical to the whole expression's is flagged
-/// [Mutant.typeChangingOperand]: schemata and weak probing would
-/// observe it through the original expression's type rather than
-/// the operand's, so only the classic path judges it.
+/// Either mutant whose kept operand may not keep its type as a
+/// standalone replacement is flagged
+/// [Mutant.typeChangingOperand] (see [_isTypeChangingOperand]):
+/// schemata and weak probing would observe it through the
+/// original expression's type rather than the operand's, so only
+/// the classic path judges it.
 void _nullCoalesceMutants(
     BinaryExpression node, _AddMutant addMutant, String source) {
   final leftType = node.leftOperand.staticType;
-  final rightType = node.rightOperand.staticType;
   final wholeType = node.staticType;
   final leftNonNullable = isProvablyNonNullable(leftType);
   final whole = source.substring(node.offset, node.end);
@@ -569,7 +571,7 @@ void _nullCoalesceMutants(
             'evaluates its right operand and the expression is '
             'just the left operand'
         : null,
-    typeChangingOperand: !_sameStaticType(wholeType, leftType),
+    typeChangingOperand: _isTypeChangingOperand(wholeType, node.leftOperand),
   );
   addMutant(
     mutatorName: 'NullCoalesce',
@@ -579,28 +581,70 @@ void _nullCoalesceMutants(
     offset: node.offset,
     length: node.length,
     mutatedNode: node,
-    typeChangingOperand: !_sameStaticType(wholeType, rightType) ||
-        _isCoercedIntLiteral(node.rightOperand),
+    typeChangingOperand:
+        _isTypeChangingOperand(wholeType, node.rightOperand),
   );
 }
 
-/// Whether [operand] (the right operand of a `??`) is an integer
-/// literal the `??` itself coerced to double: when the left
-/// operand's type is double, an integer literal on the right is
-/// treated as a double literal, so its static type here reads
-/// `double` — but as a standalone replacement (the classic
-/// mutant, a schemata branch) it is an `int` again, and member
-/// dispatch on the result can differ. The type-identity check
-/// cannot see this from the static types alone, so it is flagged
-/// explicitly. (The left operand needs no such check: its only
-/// coercion source is the whole expression's context, which a
-/// replacement keeps.)
+/// Whether replacing the whole `??` expression by [operand] can
+/// change the static type the surrounding code sees, so the swap
+/// must be judged by the classic path only (see
+/// [Mutant.typeChangingOperand]). Any one of these suffices:
+///
+/// - the operand's static type is not *proven identical* to the
+///   whole expression's (the basic check — unresolved types prove
+///   nothing, so syntactic generation always flags);
+/// - the operand is, under any parentheses, a collection literal
+///   or a function literal: those take their type from the
+///   context they sit in. Inside the `??` the context is the
+///   whole expression's combined type — `(xs ?? []).runtimeType`
+///   is `List<int>` when `xs` is `List<int>?` — while the same
+///   literal as a standalone replacement re-infers from the outer
+///   context, or from nothing (`[]` alone is `List<dynamic>`).
+///   Comparing static types inside the original AST cannot prove
+///   such a literal keeps its type after the swap;
+/// - the operand is an integer literal the `??` itself coerced
+///   to double (see [_isCoercedIntLiteral]).
+bool _isTypeChangingOperand(DartType? wholeType, Expression operand) {
+  if (!_sameStaticType(wholeType, operand.staticType)) return true;
+  final unwrapped = _unwrapParentheses(operand);
+  if (unwrapped is ListLiteral ||
+      unwrapped is SetOrMapLiteral ||
+      unwrapped is FunctionExpression) {
+    return true;
+  }
+  return _isCoercedIntLiteral(operand);
+}
+
+/// [expression] with any parentheses around it removed:
+/// parentheses are transparent to typing and evaluation, so
+/// checks about an operand's shape look through them
+/// (`(1.0 ?? (2))` coerces the parenthesised `2` exactly like a
+/// bare one).
+Expression _unwrapParentheses(Expression expression) {
+  var current = expression;
+  while (current is ParenthesizedExpression) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/// Whether [operand] (an operand of a `??`) is an integer literal
+/// the `??` itself coerced to double: when the other operand's
+/// type is double, an integer literal is treated as a double
+/// literal, so its static type here reads `double` — but as a
+/// standalone replacement (the classic mutant, a schemata branch)
+/// it is an `int` again, and member dispatch on the result can
+/// differ. The type-identity check cannot see this from the
+/// static types alone, so it is flagged explicitly. Parentheses
+/// do not stop the coercion, so they are looked through.
 bool _isCoercedIntLiteral(Expression operand) {
   if (operand.staticType?.isDartCoreDouble != true) return false;
-  if (operand is IntegerLiteral) return true;
-  return operand is PrefixExpression &&
-      operand.operator.type == TokenType.MINUS &&
-      operand.operand is IntegerLiteral;
+  final unwrapped = _unwrapParentheses(operand);
+  if (unwrapped is IntegerLiteral) return true;
+  return unwrapped is PrefixExpression &&
+      unwrapped.operator.type == TokenType.MINUS &&
+      _unwrapParentheses(unwrapped.operand) is IntegerLiteral;
 }
 
 /// Whether resolved types prove [a] and [b] are the very same
@@ -740,17 +784,19 @@ void _returnValueMutants(
     current = current.parent;
   }
   if (element == null || body == null) return; // syntactic: no types
-  final constants =
-      _returnValueConstants(element.returnType, body.isAsynchronous);
+  final effective =
+      _effectiveReturnType(element.returnType, body.isAsynchronous);
+  final constants = _returnValueConstants(effective);
   if (constants.isEmpty) return;
   final original = source.substring(expression.offset, expression.end);
   for (final constant in constants) {
     if (constant == original) continue; // already that constant
-    // Also a no-op when the expression is a literal with the same
-    // *value* under a different spelling (`return "";` vs the
-    // `''` constant): comparing source text alone would emit a
-    // mutant that only changes the quote style.
-    if (_literalEqualsConstant(expression, constant)) continue;
+    // Also a no-op when the expression already *is* the constant
+    // under a different spelling (`return "";` vs the `''`
+    // constant): comparing source text alone would emit a mutant
+    // that only changes the quote style. The check is narrow by
+    // design — see [_isNoOpReplacement].
+    if (_isNoOpReplacement(expression, constant, effective)) continue;
     addMutant(
       mutatorName: 'ReturnValue',
       original: original,
@@ -762,11 +808,10 @@ void _returnValueMutants(
   }
 }
 
-/// The constants a `return` of [returnType] may be replaced with
-/// (see [_returnValueMutants]). Async functions return through
-/// their future's value type. The set is deliberately minimal —
-/// one representative constant per admitted kind.
-List<String> _returnValueConstants(DartType returnType, bool isAsync) {
+/// The type a returned expression must satisfy: the declared
+/// [returnType], with an async function's `Future`/`FutureOr`
+/// unwrapped to its value type.
+DartType _effectiveReturnType(DartType returnType, bool isAsync) {
   var effective = returnType;
   if (isAsync) {
     final futureOrArgument = _futureOrValueType(effective);
@@ -778,6 +823,14 @@ List<String> _returnValueConstants(DartType returnType, bool isAsync) {
       effective = effective.typeArguments.first;
     }
   }
+  return effective;
+}
+
+/// The constants a `return` of the effective type [effective]
+/// (see [_effectiveReturnType]) may be replaced with (see
+/// [_returnValueMutants]). The set is deliberately minimal — one
+/// representative constant per admitted kind.
+List<String> _returnValueConstants(DartType effective) {
   final constants = <String>[];
   if (_returnAdmitsNullConstant(effective)) constants.add('null');
   // A type parameter admits no concrete constant in general.
@@ -798,14 +851,24 @@ List<String> _returnValueConstants(DartType returnType, bool isAsync) {
   return constants;
 }
 
-/// Whether `null` may replace a returned expression of [type]:
-/// the type must admit null for *every* instantiation. A bare
-/// type parameter never qualifies — `T identity<T>(T x) => x` has
-/// the implicit bound `Object?`, yet `T` may be instantiated with
-/// `int`, to which null is not assignable; a nullable bound
-/// permits a nullable type argument, it does not make null
-/// assignable to all of them. `T?` does qualify: its values are
-/// `T` values or null whatever `T` is.
+/// Whether the literal `null` may replace a returned expression
+/// of [type]: null must be *assignable* to the type. That is a
+/// property of the type as written — its own `?` suffix, or
+/// `dynamic` — after `FutureOr` unwrapping. It is deliberately
+/// NOT the runtime question [typeAdmitsNull] answers ("can a
+/// value of this type be null?"): an extension type over a
+/// nullable representation (`extension type E(int? v)`) admits
+/// null *values* (`E(null)` wraps null), yet the literal `null`
+/// is not assignable to `E`, so proposing `return null;` there
+/// would only manufacture a CompileError mutant. Extension types
+/// therefore follow their suffix only: `E` no, `E?` yes.
+///
+/// A bare type parameter never qualifies either —
+/// `T identity<T>(T x) => x` has the implicit bound `Object?`, yet
+/// `T` may be instantiated with `int`, to which null is not
+/// assignable; a nullable bound permits a nullable type argument,
+/// it does not make null assignable to all of them. `T?` does
+/// qualify: its values are `T` values or null whatever `T` is.
 bool _returnAdmitsNullConstant(DartType type) {
   if (type is TypeParameterType) {
     return type.nullabilitySuffix == NullabilitySuffix.question;
@@ -814,55 +877,58 @@ bool _returnAdmitsNullConstant(DartType type) {
   if (futureOrArgument != null) {
     return _returnAdmitsNullConstant(futureOrArgument);
   }
-  return typeAdmitsNull(type);
+  if (type is DynamicType || type.isDartCoreNull) return true;
+  return type.nullabilitySuffix == NullabilitySuffix.question;
 }
 
-/// A comparable tag for the *value* of a simple literal
-/// [expression], or null when the expression is not a simple
-/// literal with a statically known value (an interpolated string,
-/// a non-empty collection, any non-literal). Numbers are tagged
-/// by value, so `0` and `0.0` agree; strings by their resolved
-/// value, so quote style and escapes do not matter.
-String? _literalValueTag(Expression expression) {
-  if (expression is NullLiteral) return 'null';
-  if (expression is IntegerLiteral) {
-    final value = expression.value;
-    return value == null ? null : 'num:${value.toDouble()}';
+/// Whether replacing [expression] by the `ReturnValue`
+/// [constant] cannot change the program's behaviour, making the
+/// mutant a no-op. [effectiveType] is the return's effective type
+/// (see [_effectiveReturnType]). The check is deliberately
+/// narrow — a wrong suppression hides a killable mutant:
+///
+/// - numbers: the literal values must be equal *and* the kinds
+///   must agree (an int literal for the `0` constant). The one
+///   cross-kind case is a double literal replaced by `0`, and
+///   only when the declared return type is exactly `double`: the
+///   int constant is then coerced back to the very same double.
+///   Under `num` the swap is observable — `0.0` -> `0` flips
+///   `f() is int` from false to true.
+/// - empty collections: only an empty, non-const collection
+///   literal with no explicit type arguments is interchangeable
+///   with the bare `[]` / `{}` constant. A const literal is
+///   canonicalised and unmodifiable (`const <int>[]` rejects
+///   `add`; the bare replacement accepts it), and explicit type
+///   arguments pin the literal's type where the bare constant
+///   would re-infer it from context.
+/// - strings compare by value, so quote style and escapes do not
+///   matter (`return "";` gets no `''` mutant).
+bool _isNoOpReplacement(
+    Expression expression, String constant, DartType effectiveType) {
+  switch (constant) {
+    case '0':
+      if (expression is IntegerLiteral) return expression.value == 0;
+      if (expression is DoubleLiteral) {
+        return expression.value == 0 && effectiveType.isDartCoreDouble;
+      }
+      return false;
+    case '[]':
+      return expression is ListLiteral &&
+          expression.elements.isEmpty &&
+          expression.constKeyword == null &&
+          expression.typeArguments == null;
+    case '{}':
+      return expression is SetOrMapLiteral &&
+          expression.elements.isEmpty &&
+          expression.constKeyword == null &&
+          expression.typeArguments == null;
+    case "''":
+      return expression is StringLiteral && expression.stringValue == '';
+    case 'null':
+      return expression is NullLiteral;
+    default:
+      return false;
   }
-  if (expression is DoubleLiteral) return 'num:${expression.value}';
-  if (expression is BooleanLiteral) return 'bool:${expression.value}';
-  if (expression is StringLiteral) {
-    final value = expression.stringValue;
-    return value == null ? null : 'str:$value';
-  }
-  if (expression is ListLiteral) {
-    return expression.elements.isEmpty ? 'emptyList' : null;
-  }
-  if (expression is SetOrMapLiteral) {
-    return expression.elements.isEmpty ? 'emptyMap' : null;
-  }
-  return null;
-}
-
-/// The value tag (see [_literalValueTag]) of a `ReturnValue`
-/// constant.
-String _constantValueTag(String constant) => switch (constant) {
-      'null' => 'null',
-      '0' => 'num:0.0',
-      "''" => 'str:',
-      'true' => 'bool:true',
-      'false' => 'bool:false',
-      '[]' => 'emptyList',
-      '{}' => 'emptyMap',
-      _ => constant,
-    };
-
-/// Whether [expression] is a simple literal whose value equals
-/// the `ReturnValue` [constant]'s value, making the replacement
-/// a no-op regardless of spelling.
-bool _literalEqualsConstant(Expression expression, String constant) {
-  final tag = _literalValueTag(expression);
-  return tag != null && tag == _constantValueTag(constant);
 }
 
 /// Convenience for callers holding a [ResolvedUnitResult]: generate
@@ -1076,48 +1142,77 @@ class _Scope {
   final AstNode functionNode;
 }
 
-/// Finds the nearest enclosing class + function/method for the innermost
-/// node in [chain] (chain ends at the mutated node).
+/// Finds the enclosing scope for the innermost node in [chain]
+/// (chain ends at the mutated node). The innermost function /
+/// method / constructor declaration provides the function node
+/// (hash, source, AST-path root); the scope path names *every*
+/// enclosing declaration from the outside in — type declarations
+/// (class, mixin, enum, extension, extension type) and outer
+/// functions alike. Naming only the innermost type and function
+/// would collide, and a collision means two different edits
+/// sharing one mutant id (one verdict-cache / accept-list
+/// entry): two extension types in one file can declare
+/// same-named methods, and two outer functions can declare
+/// same-named local functions. For the common shapes the chain
+/// is exactly what it always was — `file::Type::method`,
+/// `file::function` — so existing ids are unchanged.
 _Scope? _enclosingScope(List<AstNode> chain, String filePath) {
   AstNode? functionNode;
   String? functionName;
-  String? className;
   for (final node in chain.reversed) {
-    if (functionNode == null) {
-      if (node is MethodDeclaration) {
-        functionNode = node;
-        functionName = node.name.lexeme;
-      } else if (node is FunctionDeclaration) {
-        functionNode = node;
-        functionName = node.name.lexeme;
-      } else if (node is ConstructorDeclaration) {
-        functionNode = node;
-        functionName = node.name?.lexeme ?? '<constructor>';
-      }
-    } else if (className == null &&
-        (node is ClassDeclaration ||
-            node is MixinDeclaration ||
-            node is ExtensionDeclaration ||
-            node is EnumDeclaration)) {
-      className = _typeDeclarationName(node);
+    if (node is MethodDeclaration) {
+      functionNode = node;
+      functionName = node.name.lexeme;
+      break;
+    } else if (node is FunctionDeclaration) {
+      functionNode = node;
+      functionName = node.name.lexeme;
+      break;
+    } else if (node is ConstructorDeclaration) {
+      functionNode = node;
+      functionName = node.name?.lexeme ?? '<constructor>';
+      break;
     }
   }
   if (functionNode == null || functionName == null) return null;
-  final parts = [filePath, ?className, functionName];
+  final segments = <String>[];
+  for (final node in chain) {
+    if (identical(node, functionNode)) {
+      segments.add(functionName);
+      break;
+    }
+    final segment = _scopeSegmentName(node);
+    if (segment != null) segments.add(segment);
+  }
+  final parts = [filePath, ...segments];
   return _Scope(parts.join('::'), functionName, functionNode);
 }
 
+/// The scope-path segment contributed by an enclosing named
+/// declaration (see [_enclosingScope]): a type declaration's name
+/// or an outer function's name. Anything else contributes no
+/// segment, as does an unnamed extension.
+String? _scopeSegmentName(AstNode node) => switch (node) {
+      MethodDeclaration(:final name) => name.lexeme,
+      FunctionDeclaration(:final name) => name.lexeme,
+      ConstructorDeclaration(:final name) =>
+        name?.lexeme ?? '<constructor>',
+      _ => _typeDeclarationName(node),
+    };
+
 /// The declared name of a class-like declaration node. Analyzer 13
-/// removed the common `NamedCompilationUnitMember` interface: class
-/// and enum declarations expose their name via `namePart.typeName`,
-/// mixins keep a plain `name` token, and extensions keep a nullable
-/// `name` token (an unnamed extension contributes no scope segment,
-/// as before).
+/// removed the common `NamedCompilationUnitMember` interface: class,
+/// enum and extension type declarations expose their name via
+/// `namePart.typeName`, mixins keep a plain `name` token, and
+/// extensions keep a nullable `name` token (an unnamed extension
+/// contributes no scope segment, as before).
 String? _typeDeclarationName(AstNode node) => switch (node) {
       ClassDeclaration(:final namePart) => namePart.typeName.lexeme,
       MixinDeclaration(:final name) => name.lexeme,
       EnumDeclaration(:final namePart) => namePart.typeName.lexeme,
       ExtensionDeclaration(:final name) => name?.lexeme,
+      ExtensionTypeDeclaration(:final namePart) =>
+        namePart.typeName.lexeme,
       _ => null,
     };
 

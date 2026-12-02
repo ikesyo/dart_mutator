@@ -49,6 +49,8 @@ extension IntOk on int {
 
 bool check() => (1.0 ?? 2).ok;
 
+bool checkParen() => (1.0 ?? (2)).ok;
+
 num pick(num? a, num b) => a ?? b;
 ''');
       await write('test/dispatch_test.dart', '''
@@ -58,6 +60,9 @@ import 'package:test/test.dart';
 void main() {
   test('check is true', () {
     expect(check(), isTrue);
+  });
+  test('checkParen is true', () {
+    expect(checkParen(), isTrue);
   });
   test('pick keeps the left operand\\'s runtime type', () {
     expect(pick(1, 1.0), isA<int>());
@@ -112,6 +117,16 @@ void main() {
       expect(schemataKeepRight.origin, 'classic',
           reason: 'type-changing operand swaps are classic-only');
       expect(schemataKeepRight.reused, isFalse);
+      // The parenthesised form routes the same way: parentheses
+      // do not stop the coercion, so keep-right is type-changing
+      // and classic judges it (Survived) — a schemata conditional
+      // would dispatch ((2)) through num and false-kill it.
+      final parenKeepRight = coalesce(schemata, 'checkParen', '(2)');
+      expect(parenKeepRight.status, MutantStatus.survived,
+          reason: 'schemata must not false-kill the parenthesised '
+              'keep-right either');
+      expect(parenKeepRight.origin, 'classic');
+      expect(parenKeepRight.reused, isFalse);
       final classicById = {
         for (final r in classic.results) r.mutant.id: r.status
       };
@@ -133,6 +148,79 @@ void main() {
       expect(keepRight.origin, 'classic',
           reason: 'infected by runtime type: judged by a real run, '
               'not decided by the probe');
+    });
+  });
+
+  group('weak probing and signed zero (end-to-end)', () {
+    late Directory dir;
+
+    setUpAll(() async {
+      dir = await Directory.systemTemp
+          .createTemp('dart_mutator_signed_zero_');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      Future<void> write(String rel, String content) async {
+        final file = File(p.join(dir.path, rel));
+        await file.parent.create(recursive: true);
+        await file.writeAsString(content);
+      }
+
+      await write('pubspec.yaml', '''
+name: signed_zero
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.11.0
+dev_dependencies:
+  test: ^1.25.8
+''');
+      await write('lib/pick.dart', '''
+double pickSign(double? a, double b) => a ?? b;
+''');
+      await write('test/pick_test.dart', '''
+import 'package:signed_zero/pick.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('pickSign keeps the sign of a zero left operand', () {
+    expect(pickSign(-0.0, 0.0).isNegative, isTrue);
+    expect(pickSign(null, 0.0).isNegative, isFalse);
+  });
+}
+''');
+      final pubGet = await Process.run(
+          Platform.resolvedExecutable, ['pub', 'get', '--offline'],
+          workingDirectory: dir.path);
+      expect(pubGet.exitCode, 0, reason: '${pubGet.stderr}');
+    });
+
+    test('weak mode does not decide the -0.0 keep-right mutant '
+        'Survived: -0.0 and 0.0 differ observably',
+        timeout: const Timeout(Duration(minutes: 10)), () async {
+      MutantResult keepRight(RunSummary run) =>
+          run.results.singleWhere((r) =>
+              r.mutant.mutatorName == 'NullCoalesce' &&
+              r.mutant.functionName == 'pickSign' &&
+              r.mutant.replacement == 'b');
+
+      // Classic ground truth: keeping only b turns
+      // pickSign(-0.0, 0.0) from -0.0 into 0.0, and the test's
+      // isNegative assertion kills it.
+      final classic = await runMutationTesting(dir.path);
+      expect(keepRight(classic).status, MutantStatus.killed);
+
+      // The probe compares the original -0.0 with the mutated
+      // 0.0: == calls them equal and the runtime types match, so
+      // only the sign check records the infection. Without it
+      // weak mode decided this mutant Survived without a run.
+      final weak =
+          await runMutationTesting(dir.path, weak: true, force: true);
+      final result = keepRight(weak);
+      expect(result.status, MutantStatus.killed);
+      expect(result.origin, 'classic',
+          reason: 'infected by the sign of zero: judged by a real '
+              'run, not decided by the probe');
     });
   });
 }

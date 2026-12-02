@@ -153,6 +153,49 @@ class Mutant {
   /// (see `schemataEligible` / `weakEligible`).
   final bool typeChangingOperand;
 
+  /// A copy of this mutant with [other]'s execution-routing
+  /// metadata merged in: [typeChangingOperand] is OR-ed and an
+  /// equivalence proof from either side is kept. Generation
+  /// deduplication (see generator.dart) uses this when two
+  /// mutators propose the byte-identical edit: the merged mutant
+  /// keeps this mutant's identity (id, mutator name), but a
+  /// routing restriction or proof contributed by another proposer
+  /// describes the edit as a whole and must not be dropped with
+  /// the duplicate. Returns `this` when [other] adds nothing.
+  Mutant withMergedRouting(Mutant other) {
+    final mergedTypeChanging =
+        typeChangingOperand || other.typeChangingOperand;
+    final mergedReason = equivalentReason ?? other.equivalentReason;
+    if (mergedTypeChanging == typeChangingOperand &&
+        mergedReason == equivalentReason) {
+      return this;
+    }
+    return Mutant(
+      id: id,
+      file: file,
+      line: line,
+      column: column,
+      mutatorName: mutatorName,
+      original: original,
+      replacement: replacement,
+      offset: offset,
+      length: length,
+      endOffset: endOffset,
+      scopePath: scopePath,
+      astPath: astPath,
+      functionHash: functionHash,
+      functionName: functionName,
+      functionSource: functionSource,
+      nodeOffset: nodeOffset,
+      mutatedExpression: mutatedExpression,
+      inConstContext: inConstContext,
+      probeEligible: probeEligible,
+      expressionSite: expressionSite,
+      equivalentReason: mergedReason,
+      typeChangingOperand: mergedTypeChanging,
+    );
+  }
+
   /// The original expression node's source text within [source].
   String originalExpression(String source) =>
       source.substring(nodeOffset, endOffset);

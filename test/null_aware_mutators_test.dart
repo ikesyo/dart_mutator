@@ -101,6 +101,20 @@ extension NumTag on num {
 }
 
 String coercedTag() => (1.0 ?? 2).tag;
+
+extension NumOk on num {
+  bool get ok => this == 1;
+}
+
+extension IntOk on int {
+  bool get ok => true;
+}
+
+bool parenCoercedTag() => (1.0 ?? (2)).ok;
+
+List<int> coalesceEmptyList(List<int>? xs) => xs ?? [];
+
+int Function() coalesceClosure(int Function()? c) => c ?? () => 1;
 ''';
 
   late List<Mutant> resolved;
@@ -326,6 +340,49 @@ String coercedTag() => (1.0 ?? 2).tag;
       final keepLeft = mutants.singleWhere((m) => m.replacement == '1.0');
       expect(keepLeft.equivalentReason, isNotNull);
       expect(keepLeft.typeChangingOperand, isFalse);
+    });
+
+    test('a parenthesised coerced integer literal still counts '
+        'as type-changing on the right', () {
+      // `(1.0 ?? (2)).ok`: the parentheses do not stop the ??
+      // from coercing 2 to double (the original dispatches .ok
+      // through the num extension), but the classic keep-right
+      // mutant `((2)).ok` reads 2 as an int again. A shape check
+      // that does not look through parentheses misses this and
+      // lets schemata report a false kill.
+      final mutants = byKind('parenCoercedTag', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight =
+          mutants.singleWhere((m) => m.replacement == '(2)');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
+    });
+
+    test('a collection literal operand counts as type-changing '
+        'even when the static types inside the ?? match', () {
+      // In `xs ?? []` with xs a List<int>?, the [] has static
+      // type List<int> *inside* the expression — the ??'s
+      // combined type is its context. Standalone, the same []
+      // re-infers (List<dynamic> with no context), so type
+      // identity inside the original AST proves nothing.
+      final mutants = byKind('coalesceEmptyList', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight = mutants.singleWhere((m) => m.replacement == '[]');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
+    });
+
+    test('a function literal operand counts as type-changing: '
+        'its type is context-derived too', () {
+      final mutants = byKind('coalesceClosure', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight =
+          mutants.singleWhere((m) => m.replacement == '() => 1');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
     });
 
     test('syntactic generation proves no type identity either', () {
