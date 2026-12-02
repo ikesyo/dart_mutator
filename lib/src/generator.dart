@@ -589,31 +589,43 @@ void _nullCoalesceMutants(
 /// Whether replacing the whole `??` expression by [operand] can
 /// change the static type the surrounding code sees, so the swap
 /// must be judged by the classic path only (see
-/// [Mutant.typeChangingOperand]). Any one of these suffices:
+/// [Mutant.typeChangingOperand]).
 ///
-/// - the operand's static type is not *proven identical* to the
-///   whole expression's (the basic check — unresolved types prove
-///   nothing, so syntactic generation always flags);
-/// - the operand is, under any parentheses, a collection literal
-///   or a function literal: those take their type from the
-///   context they sit in. Inside the `??` the context is the
-///   whole expression's combined type — `(xs ?? []).runtimeType`
-///   is `List<int>` when `xs` is `List<int>?` — while the same
-///   literal as a standalone replacement re-infers from the outer
-///   context, or from nothing (`[]` alone is `List<dynamic>`).
-///   Comparing static types inside the original AST cannot prove
-///   such a literal keeps its type after the swap;
-/// - the operand is an integer literal the `??` itself coerced
-///   to double (see [_isCoercedIntLiteral]).
+/// The rule is a whitelist, not an enumeration of dangerous
+/// shapes. Contextual typing flows into composite operands from
+/// the `??` itself — `(1.0 ?? (flag ? 2 : 3))` types its
+/// conditional `double` because the other operand is `double`,
+/// one level below the literals a shape enumeration can see —
+/// so for any operand whose type is computed from its parts or
+/// from its context, comparing static types inside the original
+/// AST cannot prove the standalone replacement keeps that type.
+/// Only operands whose type is intrinsic — fixed by the
+/// declaration they denote, not by the expression around them —
+/// are provably safe: an identifier, a member access, an
+/// invocation, an index, `this` or `super`, under any
+/// parentheses (parentheses are transparent to typing). For
+/// those, static-type identity with the whole expression (the
+/// first check) settles the question.
+///
+/// Everything else is flagged: all literals (their types are
+/// context-sensitive — an integer literal the `??` coerced to
+/// `double` is an `int` again standalone, a collection literal
+/// re-infers without the `??`'s combined type), conditionals,
+/// binary expressions, cascades, awaits, casts, prefix/postfix
+/// expressions, function literals — and anything unresolved
+/// (syntactic generation proves no type identity at all, so it
+/// always flags).
 bool _isTypeChangingOperand(DartType? wholeType, Expression operand) {
   if (!_sameStaticType(wholeType, operand.staticType)) return true;
   final unwrapped = _unwrapParentheses(operand);
-  if (unwrapped is ListLiteral ||
-      unwrapped is SetOrMapLiteral ||
-      unwrapped is FunctionExpression) {
-    return true;
-  }
-  return _isCoercedIntLiteral(operand);
+  return unwrapped is! SimpleIdentifier &&
+      unwrapped is! PrefixedIdentifier &&
+      unwrapped is! PropertyAccess &&
+      unwrapped is! MethodInvocation &&
+      unwrapped is! FunctionExpressionInvocation &&
+      unwrapped is! IndexExpression &&
+      unwrapped is! ThisExpression &&
+      unwrapped is! SuperExpression;
 }
 
 /// [expression] with any parentheses around it removed:
@@ -627,24 +639,6 @@ Expression _unwrapParentheses(Expression expression) {
     current = current.expression;
   }
   return current;
-}
-
-/// Whether [operand] (an operand of a `??`) is an integer literal
-/// the `??` itself coerced to double: when the other operand's
-/// type is double, an integer literal is treated as a double
-/// literal, so its static type here reads `double` — but as a
-/// standalone replacement (the classic mutant, a schemata branch)
-/// it is an `int` again, and member dispatch on the result can
-/// differ. The type-identity check cannot see this from the
-/// static types alone, so it is flagged explicitly. Parentheses
-/// do not stop the coercion, so they are looked through.
-bool _isCoercedIntLiteral(Expression operand) {
-  if (operand.staticType?.isDartCoreDouble != true) return false;
-  final unwrapped = _unwrapParentheses(operand);
-  if (unwrapped is IntegerLiteral) return true;
-  return unwrapped is PrefixExpression &&
-      unwrapped.operator.type == TokenType.MINUS &&
-      _unwrapParentheses(unwrapped.operand) is IntegerLiteral;
 }
 
 /// Whether resolved types prove [a] and [b] are the very same
@@ -854,14 +848,17 @@ List<String> _returnValueConstants(DartType effective) {
 /// Whether the literal `null` may replace a returned expression
 /// of [type]: null must be *assignable* to the type. That is a
 /// property of the type as written — its own `?` suffix, or
-/// `dynamic` — after `FutureOr` unwrapping. It is deliberately
-/// NOT the runtime question [typeAdmitsNull] answers ("can a
-/// value of this type be null?"): an extension type over a
-/// nullable representation (`extension type E(int? v)`) admits
-/// null *values* (`E(null)` wraps null), yet the literal `null`
-/// is not assignable to `E`, so proposing `return null;` there
-/// would only manufacture a CompileError mutant. Extension types
-/// therefore follow their suffix only: `E` no, `E?` yes.
+/// `dynamic` — checked *before* any `FutureOr` unwrapping:
+/// `FutureOr<int>?` admits null through its own suffix, while a
+/// bare `FutureOr<T>` admits it exactly when `T` does. It is
+/// deliberately NOT the runtime question [typeAdmitsNull]
+/// answers ("can a value of this type be null?"): an extension
+/// type over a nullable representation (`extension type
+/// E(int? v)`) admits null *values* (`E(null)` wraps null), yet
+/// the literal `null` is not assignable to `E`, so proposing
+/// `return null;` there would only manufacture a CompileError
+/// mutant. Extension types therefore follow their suffix only:
+/// `E` no, `E?` yes.
 ///
 /// A bare type parameter never qualifies either —
 /// `T identity<T>(T x) => x` has the implicit bound `Object?`, yet
@@ -870,15 +867,22 @@ List<String> _returnValueConstants(DartType effective) {
 /// it does not make null assignable to all of them. `T?` does
 /// qualify: its values are `T` values or null whatever `T` is.
 bool _returnAdmitsNullConstant(DartType type) {
-  if (type is TypeParameterType) {
-    return type.nullabilitySuffix == NullabilitySuffix.question;
+  // The type as written decides first: its own `?` suffix (or
+  // dynamic / Null) makes the literal assignable, whatever the
+  // type is built from.
+  if (type is DynamicType || type.isDartCoreNull) return true;
+  if (type.nullabilitySuffix == NullabilitySuffix.question) {
+    return true;
   }
+  // A bare type parameter never qualifies (see above); `T?` was
+  // settled by the suffix check.
+  if (type is TypeParameterType) return false;
+  // A bare FutureOr<T> admits null exactly when T does.
   final futureOrArgument = _futureOrValueType(type);
   if (futureOrArgument != null) {
     return _returnAdmitsNullConstant(futureOrArgument);
   }
-  if (type is DynamicType || type.isDartCoreNull) return true;
-  return type.nullabilitySuffix == NullabilitySuffix.question;
+  return false;
 }
 
 /// Whether replacing [expression] by the `ReturnValue`
