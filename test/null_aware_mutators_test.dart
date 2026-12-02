@@ -70,6 +70,37 @@ Future<int> useAwait() async {
   final v = await fetch();
   return v;
 }
+
+extension type NullableRep(int? v) {
+  int get doubled => (v ?? 0) * 2;
+}
+
+extension type NonNullRep(int v) {
+  int get doubled => v * 2;
+}
+
+int awareExtNullable(NullableRep e) => e?.doubled ?? -1;
+
+int awareExtNonNull(NonNullRep e) => e?.doubled ?? -1;
+
+NullableRep coalesceExtNullable(NullableRep e) => e ?? NullableRep(9);
+
+NullableRep bangExtNullable(NullableRep e) => e!;
+
+T coalesceBoundExt<T extends NullableRep>(T e, T fallback) =>
+    e ?? fallback;
+
+num coalesceMixed() => 1 ?? 2.5;
+
+num pick(num? a, num b) => a ?? b;
+
+num mixedLiteral() => 1.0 ?? 2;
+
+extension NumTag on num {
+  String get tag => 'num';
+}
+
+String coercedTag() => (1.0 ?? 2).tag;
 ''';
 
   late List<Mutant> resolved;
@@ -193,6 +224,122 @@ Future<int> useAwait() async {
       expect(mutants.single.equivalentReason, isNotNull);
       expect(mutants.single.equivalentReason,
           startsWith('equivalent:'));
+    });
+  });
+
+  group('extension types and the equivalence proof', () {
+    test('an extension type with a nullable representation is NOT '
+        'proven non-nullable, whatever the operator', () {
+      // `extension type NullableRep(int? v)` has no `?` suffix,
+      // yet NullableRep(null) wraps null: ?. short-circuits, ??
+      // falls through and ! throws, so none of these mutants is
+      // equivalent.
+      final aware = byKind('awareExtNullable', 'NullAwareAccess');
+      expect(aware, hasLength(1));
+      expect(aware.single.equivalentReason, isNull);
+
+      final coalesce =
+          byKind('coalesceExtNullable', 'NullCoalesce');
+      expect(coalesce, hasLength(2));
+      for (final m in coalesce) {
+        expect(m.equivalentReason, isNull, reason: m.id);
+      }
+
+      final bang = byKind('bangExtNullable', 'NullAssertionRemoval');
+      expect(bang, hasLength(1));
+      expect(bang.single.equivalentReason, isNull);
+    });
+
+    test('an extension type with a non-nullable representation '
+        'may still be proven', () {
+      final aware = byKind('awareExtNonNull', 'NullAwareAccess');
+      expect(aware, hasLength(1));
+      expect(aware.single.equivalentReason, isNotNull);
+      expect(aware.single.equivalentReason, startsWith('equivalent:'));
+    });
+
+    test('the proof follows a type parameter bound by an '
+        'extension type', () {
+      final mutants = byKind('coalesceBoundExt', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      for (final m in mutants) {
+        expect(m.equivalentReason, isNull,
+            reason: 'T extends NullableRep can wrap null: ${m.id}');
+      }
+    });
+  });
+
+  group('keep-left equivalence needs an identical static type', () {
+    test('(1 ?? 2.5) is num, the kept 1 is int: NOT equivalent', () {
+      final mutants = byKind('coalesceMixed', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepLeft = mutants.singleWhere((m) => m.replacement == '1');
+      expect(keepLeft.equivalentReason, isNull,
+          reason: 'member lookup on the result dispatches on the '
+              'static type: (1 ?? 2.5).tag uses the num extension, '
+              '(1).tag the int one');
+    });
+  });
+
+  group('type-changing operand replacements are classic-only', () {
+    test('a kept operand with the whole type stays eligible', () {
+      final mutants = byKind('pick', 'NullCoalesce');
+      final keepRight = mutants.singleWhere((m) => m.replacement == 'b');
+      expect(keepRight.typeChangingOperand, isFalse,
+          reason: 'num kept where num stood: types are identical');
+      expect(schemataEligible(keepRight), isTrue);
+      expect(weakEligible(keepRight), isTrue,
+          reason: 'the probe decides this one — via its '
+              'runtime-type comparison, not plain ==');
+    });
+
+    test('a kept operand with a different type is excluded from '
+        'schemata and weak', () {
+      final pickLeft = byKind('pick', 'NullCoalesce')
+          .singleWhere((m) => m.replacement == 'a');
+      expect(pickLeft.typeChangingOperand, isTrue,
+          reason: 'num? kept where num stood');
+      expect(schemataEligible(pickLeft), isFalse);
+      expect(weakEligible(pickLeft), isFalse);
+
+      for (final m in byKind('mixedLiteral', 'NullCoalesce')) {
+        expect(m.typeChangingOperand, isTrue,
+            reason: 'num expression, int/double operand: ${m.id}');
+        expect(schemataEligible(m), isFalse);
+        expect(weakEligible(m), isFalse);
+      }
+    });
+
+    test('an integer literal the ?? coerced to double still '
+        'counts as type-changing on the right', () {
+      // In `(1.0 ?? 2).tag` the ?? types as double and the
+      // literal 2 is coerced with it, so the static types read
+      // identical — yet the classic keep-right mutant `(2).tag`
+      // re-reads 2 as an int. Keep-left, by contrast, is
+      // genuinely equivalent here (double for double).
+      final mutants = byKind('coercedTag', 'NullCoalesce');
+      expect(mutants, hasLength(2));
+      final keepRight = mutants.singleWhere((m) => m.replacement == '2');
+      expect(keepRight.typeChangingOperand, isTrue);
+      expect(schemataEligible(keepRight), isFalse);
+      expect(weakEligible(keepRight), isFalse);
+      final keepLeft = mutants.singleWhere((m) => m.replacement == '1.0');
+      expect(keepLeft.equivalentReason, isNotNull);
+      expect(keepLeft.typeChangingOperand, isFalse);
+    });
+
+    test('syntactic generation proves no type identity either', () {
+      final mutants = syntactic
+          .where((m) =>
+              m.mutatorName == 'NullCoalesce' &&
+              m.functionName == 'coalesceNullable')
+          .toList();
+      expect(mutants, hasLength(2));
+      for (final m in mutants) {
+        expect(m.typeChangingOperand, isTrue);
+        expect(schemataEligible(m), isFalse);
+        expect(weakEligible(m), isFalse);
+      }
     });
   });
 

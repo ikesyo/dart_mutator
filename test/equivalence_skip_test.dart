@@ -150,6 +150,36 @@ void main() {
       }
     });
 
+    test('coverage collection never probes the proven mutants',
+        timeout: const Timeout(Duration(minutes: 5)), () async {
+      // force: with a warm verdict cache nothing would be
+      // pending, the coverage phase would not run at all, and
+      // the cache assertions below would be vacuous.
+      final covered =
+          await runMutationTesting(dir.path, coverage: true, force: true);
+      final keepLeft = covered.results.singleWhere((r) =>
+          r.mutant.mutatorName == 'NullCoalesce' &&
+          r.mutant.replacement == 'box.value');
+      expect(keepLeft.status, MutantStatus.ignored);
+      expect(keepLeft.origin, 'equivalent');
+      // The keep-left mutant is probe-eligible by shape (a
+      // property read and a literal), so collection would have
+      // evaluated its replacement — running the `value` getter an
+      // extra time — and written its id into the coverage cache,
+      // for a mutant that is never judged. It must be filtered
+      // out before the probe set is built.
+      final cache = await ResultCache.load(dir.path);
+      expect(cache.coverage, isNotEmpty,
+          reason: 'collection did run for the other probed mutants');
+      for (final entry in cache.coverage.values) {
+        expect(entry.functionHashes.keys,
+            isNot(contains(keepLeft.mutant.id)));
+        for (final ids in entry.reachedByCase.values) {
+          expect(ids, isNot(contains(keepLeft.mutant.id)));
+        }
+      }
+    });
+
     test('a second run re-derives the same classification',
         timeout: const Timeout(Duration(minutes: 5)), () async {
       final again = await runMutationTesting(dir.path);

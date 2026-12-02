@@ -12,6 +12,7 @@ Mutant fakeMutant({
   String mutatorName = 'ArithmeticOperator',
   bool inConstContext = false,
   bool probeEligible = false,
+  bool typeChangingOperand = false,
 }) {
   return Mutant(
     id: 'fake@$nodeOffset-$nodeEnd|$mutatorName|$originalExpr->$mutatedExpr',
@@ -33,6 +34,7 @@ Mutant fakeMutant({
     mutatedExpression: mutatedExpr,
     inConstContext: inConstContext,
     probeEligible: probeEligible,
+    typeChangingOperand: typeChangingOperand,
   );
 }
 
@@ -77,6 +79,25 @@ void main() {
       final mutants =
           generateMutants('lib/f.dart', 'bool f(int a, int b) => a >= b;\n');
       expect(schemataEligible(mutants.single), isTrue);
+    });
+
+    test('a type-changing operand replacement is eligible for '
+        'neither schemata nor weak', () {
+      final m = fakeMutant(
+          nodeOffset: 0,
+          nodeEnd: 5,
+          originalExpr: 'a ?? b',
+          mutatedExpr: 'b',
+          mutatorName: 'NullCoalesce',
+          probeEligible: true,
+          typeChangingOperand: true);
+      expect(schemataEligible(m), isFalse,
+          reason: 'the schemata conditional is typed by the '
+              'combined branches, so member dispatch on its result '
+              'can differ from the classic mutant');
+      expect(weakEligible(m), isFalse,
+          reason: 'the probe observes values through the original '
+              'expression\'s static type');
     });
   });
 
@@ -192,6 +213,17 @@ void main() {
       // The support code goes after the existing directives.
       expect(out.indexOf("import 'dart:io'"),
           greaterThan(out.indexOf("import 'dart:math'")));
+    });
+
+    test('the probe counts a runtime-type difference as infection',
+        () {
+      // `1 == 1.0` is true for int/double, but the values are
+      // observably different (a test may assert `is int`): plain
+      // == would record no infection and weak mode would call a
+      // killable mutant Survived.
+      expect(probeSupportCode, contains('original == mutated'));
+      expect(probeSupportCode,
+          contains('original.runtimeType == mutated.runtimeType'));
     });
 
     test('parseProbeOutput splits reached and infected', () {

@@ -1,0 +1,138 @@
+import 'dart:io';
+
+import 'package:dart_mutator/dart_mutator.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// Runner-level tests for `NullCoalesce` operand replacements
+/// whose kept operand's static type differs from the whole
+/// expression's: schemata and weak probing observe values through
+/// the original expression's static type, so these mutants are
+/// judged by the classic path in every mode — a schemata
+/// conditional or a probe comparison would otherwise produce
+/// verdicts the classic path disagrees with (in both directions:
+/// false kills from extension dispatch, false survivals from
+/// `1 == 1.0`).
+void main() {
+  group('NullCoalesce mode routing (end-to-end)', () {
+    late Directory dir;
+
+    setUpAll(() async {
+      dir = await Directory.systemTemp
+          .createTemp('dart_mutator_coalesce_modes_');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      Future<void> write(String rel, String content) async {
+        final file = File(p.join(dir.path, rel));
+        await file.parent.create(recursive: true);
+        await file.writeAsString(content);
+      }
+
+      await write('pubspec.yaml', '''
+name: coalesce_modes
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.11.0
+dev_dependencies:
+  test: ^1.25.8
+''');
+      await write('lib/dispatch.dart', '''
+extension NumOk on num {
+  bool get ok => this == 1;
+}
+
+extension IntOk on int {
+  bool get ok => true;
+}
+
+bool check() => (1.0 ?? 2).ok;
+
+num pick(num? a, num b) => a ?? b;
+''');
+      await write('test/dispatch_test.dart', '''
+import 'package:coalesce_modes/dispatch.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('check is true', () {
+    expect(check(), isTrue);
+  });
+  test('pick keeps the left operand\\'s runtime type', () {
+    expect(pick(1, 1.0), isA<int>());
+    expect(pick(null, 2.0), 2.0);
+  });
+}
+''');
+      final pubGet = await Process.run(
+          Platform.resolvedExecutable, ['pub', 'get', '--offline'],
+          workingDirectory: dir.path);
+      expect(pubGet.exitCode, 0, reason: '${pubGet.stderr}');
+    });
+
+    test('schemata routes type-changing ?? mutants to classic; '
+        'weak detects the int/double infection',
+        timeout: const Timeout(Duration(minutes: 10)), () async {
+      final classic = await runMutationTesting(dir.path);
+
+      MutantResult coalesce(RunSummary run, String function,
+              String replacement) =>
+          run.results.singleWhere((r) =>
+              r.mutant.mutatorName == 'NullCoalesce' &&
+              r.mutant.functionName == function &&
+              r.mutant.replacement == replacement);
+
+      // Classic ground truth for the dispatch fixture. In
+      // `(1.0 ?? 2).ok` the ?? is typed double (the literal 2 is
+      // coerced by the double left operand), so the original
+      // dispatches .ok through the num extension and answers
+      // true; keep-left is genuinely equivalent (double kept for
+      // double) and is Ignored. The classic keep-right mutant
+      // `(2).ok` re-reads 2 as an int and dispatches through the
+      // int extension — also true, so it survives. A schemata
+      // conditional would have kept the double typing for the
+      // int branch (conditionals coerce int literals the same
+      // way), dispatched through num, and reported a kill that
+      // does not exist.
+      expect(coalesce(classic, 'check', '2').status,
+          MutantStatus.survived);
+      final classicKeepLeft = coalesce(classic, 'check', '1.0');
+      expect(classicKeepLeft.status, MutantStatus.ignored);
+      expect(classicKeepLeft.origin, 'equivalent');
+      expect(coalesce(classic, 'pick', 'b').status,
+          MutantStatus.killed,
+          reason: 'pick(1, 1.0) must stay an int');
+
+      final schemata = await runMutationTesting(dir.path,
+          schemata: true, force: true);
+      final schemataKeepRight = coalesce(schemata, 'check', '2');
+      expect(schemataKeepRight.status, MutantStatus.survived,
+          reason: 'schemata must not false-kill keep-right');
+      expect(schemataKeepRight.origin, 'classic',
+          reason: 'type-changing operand swaps are classic-only');
+      expect(schemataKeepRight.reused, isFalse);
+      final classicById = {
+        for (final r in classic.results) r.mutant.id: r.status
+      };
+      for (final r in schemata.results) {
+        expect(r.status, classicById[r.mutant.id],
+            reason: 'schemata disagrees on ${r.mutant.id}');
+      }
+
+      // Weak mode: the probe compares the original `a ?? b`
+      // (an int 1 for pick(1, 1.0)) with the keep-right mutant
+      // (a double 1.0). Plain == calls them equal; the runtime
+      // types differ, so the site is infected and the classic
+      // run kills the mutant. Without the runtime-type check
+      // this was decided Survived by the probe.
+      final weak =
+          await runMutationTesting(dir.path, weak: true, force: true);
+      final keepRight = coalesce(weak, 'pick', 'b');
+      expect(keepRight.status, MutantStatus.killed);
+      expect(keepRight.origin, 'classic',
+          reason: 'infected by runtime type: judged by a real run, '
+              'not decided by the probe');
+    });
+  });
+}
