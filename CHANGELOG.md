@@ -137,6 +137,33 @@ whitelist:
   judging-semantics cache version is bumped to 3, so verdicts
   recorded under the previous routing are discarded on load.
 
+Further soundness fixes from the latest confirmation review:
+
+- Fixed: **`??` swaps now require a side-effect-free
+  discarded operand**. A swap whose discarded operand may
+  change observable state is judged by the classic path in
+  every mode: the kept operand can pass the type whitelist
+  while the discarded operand changes the very state it
+  reads — `++counter ?? counter`, or
+  `(probe(xs = <int>[1]) ?? xs)`, whose discarded call
+  reassigns `xs` itself — and schemata and weak probing
+  evaluate the original expression too, so the state change
+  the classic replacement drops still happens there and the
+  kept operand is read in the polluted state. An assignment,
+  an increment or decrement, or an invocation the purity
+  analysis cannot prove pure counts as state-changing.
+- Fixed: **the inference check no longer recurses into the
+  callee**. `make(1)()` with `int Function() make<T>(T value)`
+  was flagged type-changing because the inner call infers
+  `T = int`; only the operand's root invocation can receive
+  the `??` context, and a callee-producing subexpression is
+  inferred from its own structure, identically in place and
+  standalone. A non-generic outer call through a generic
+  callee stays eligible; a root-level generic invocation
+  with inferred type arguments is still flagged. The
+  judging-semantics cache version is bumped to 4, so verdicts
+  recorded under the previous routing are discarded on load.
+
 ## 0.8.0 (2026-12-02)
 
 Mutator expansion: removal and return-value mutators,

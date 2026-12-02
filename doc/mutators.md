@@ -188,7 +188,15 @@ Two proof subtleties:
   standalone replacement `one(1)` infers `T = int` from its
   argument, and member dispatch on the result can tell the
   two apart. Type arguments spelled in the source
-  (`one<num>(1)`) and non-generic callees stay eligible. An
+  (`one<num>(1)`) and non-generic callees stay eligible.
+  Only the operand's root invocation is judged this way: a
+  callee-producing subexpression (`make(1)` in `make(1)()`)
+  is inferred from its own structure — its position as the
+  outer call's function is the same inside the `??` and in
+  the standalone replacement — so with
+  `int Function() make<T>(T value)` the inner inference
+  cannot have come from the `??`, and the non-generic outer
+  call stays eligible. An
   identifier or member access that denotes a generic
   function or method is a tear-off, and instantiating a
   generic function is likewise driven by the context it is
@@ -212,7 +220,34 @@ Two proof subtleties:
   combined branches, so member dispatch on its result can
   differ from the classic mutant's; and a weak probe compares
   values inside the original program, where the swap is not
-  faithfully observable. Mutants that do stay probe-eligible
+  faithfully observable.
+
+  A swap is routed to the classic path for a second,
+  independent reason: the operand it *discards* may change
+  observable state. Schemata and weak probing evaluate the
+  original expression as well — as the conditional's other
+  branch, or as the probe's comparison value — so a state
+  change the classic replacement drops would still happen
+  there, and the kept operand can read the difference. In
+  `++counter ?? counter` the kept identifier passes the
+  type whitelist (its type is the whole expression's), yet
+  a probe that evaluates the original first increments the
+  counter and then reads the kept identifier in that
+  polluted state, where the classic keep-right mutant —
+  the increment gone — reads the pre-increment value. An
+  assignment in the discarded operand (say
+  `(probe(xs = <int>[1]) ?? xs)`, where the call reassigns
+  the very variable the kept operand reads) pollutes the
+  comparison the same way. So a swap stays eligible only
+  when the discarded operand is side-effect-free under the
+  same purity analysis the probe uses — identifiers,
+  literals, getters and combinations of those — tightened
+  where routing needs it: an assignment, an increment or
+  decrement, or any invocation that analysis cannot prove
+  pure counts as state-changing. (The purity predicate
+  itself also admits prefix `++`/`--` for ordinary probe
+  sites; the routing check scans for those explicitly.)
+  Mutants that do stay probe-eligible
   are protected by the probe's infection test, which counts a
   runtime-type difference as infection (`1 == 1.0` is not
   observational equality — a test may assert `is int`) and,

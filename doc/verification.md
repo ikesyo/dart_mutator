@@ -885,6 +885,66 @@ inference-free operands:
 - Regression: full tool suite **222/222** (219 pre-existing +
   3 new), `dart analyze` clean, `example_plugin` 4/4.
 
+### 2026-12-02 (v0.8.0 latest confirmation review fixes, Dart SDK 3.13.3, the development machine)
+
+Two items remained from the latest confirmation review of
+the inference-free whitelist, both in the `??` operand-swap
+routing:
+
+- A swap whose *discarded* operand may change observable
+  state was still routed to schemata/weak. In
+  `(probe(xs = <int>[1]) ?? xs)` the discarded call
+  reassigns the very variable the kept operand reads;
+  schemata and weak probing evaluate the original expression
+  too, so the state change the classic replacement drops
+  still happens there and the kept operand is read in the
+  polluted state. A swap now stays eligible only when the
+  discarded operand is side-effect-free under the probe's
+  purity analysis, tightened for routing: an assignment, an
+  increment or decrement, or an invocation the analysis
+  cannot prove pure counts as state-changing. (The purity
+  predicate itself admits prefix `++`/`--`; the routing
+  check scans for those explicitly.) One empirical
+  correction to the review: the assignment in its fixture
+  does not promote `xs` on this SDK — the `??` still reads
+  `List<num>` (shown by a forced-assignment compile error)
+  — so the dispatch divergence the review describes does
+  not arise. The routing is pinned at generation level on
+  that fixture, and the end-to-end divergence is exercised
+  through `++counter ?? counter`, whose discarded increment
+  the purity predicate admits: its keep-right mutant is
+  Killed with origin `classic` under both `--schemata` and
+  `--weak`, where an unrouted probe would have decided it
+  Survived from the incremented counter.
+- The inference check recursed into a callee-producing
+  subexpression, flagging `make(1)()` because the inner
+  call infers `T = int`. Only the operand's root invocation
+  can receive the `??` context — a callee subexpression is
+  inferred from its own structure, identically in place and
+  standalone — so the recursion is removed: with
+  `int Function() make<T>(T value)` the non-generic outer
+  call stays eligible, while a root-level generic invocation
+  with inferred type arguments is still flagged (asserted
+  at generation level both ways).
+- The judging-semantics cache version is bumped to 4: the
+  routing change alters judging semantics, so verdicts
+  recorded under the previous routing are discarded on load.
+- Example ground truth (classic, cold cache): **unchanged —
+  68 mutants, 64 killed / 3 survived / 1 CompileError, score
+  95.5%**.
+- pub_semver spot check (fresh copy of pub_semver 2.2.1,
+  classic, cold cache): **429 mutants — 307 killed /
+  48 survived / 74 CompileError, score 86.5%**, identical in
+  total and in per-kind breakdown to the previous trials
+  (`ReturnValue` 66, `StatementRemoval` 16, `CallRemoval` 5,
+  `NullCoalesce` 4, `NullAssertionRemoval` 21). The
+  verification wrapper was OOM-killed after the tool's
+  report was written; the totals above are read from the
+  completed report. The lib/test trees verified
+  byte-identical to the pristine package afterwards.
+- Regression: full tool suite **224/224** (222 pre-existing +
+  2 new), `dart analyze` clean, `example_plugin` 4/4.
+
 ## Layout
 
 ```
