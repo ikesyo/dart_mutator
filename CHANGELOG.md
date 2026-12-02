@@ -93,6 +93,32 @@ Further soundness fixes from the re-review of the above:
   types (or same-named local functions in different outer
   functions) no longer produce colliding ids.
 
+Further soundness fixes from the final confirmation review:
+
+- Fixed: **type-changing `??` detection is now a whitelist**.
+  The general detection still enumerated dangerous operand
+  shapes, and a conditional operand slipped through it: in
+  `(1.0 ?? (flag ? 2 : 3))` the conditional's branches inherit
+  the double context one level down, so its static type reads
+  identical to the whole expression's inside the `??` while
+  the standalone replacement is `int`-typed again — schemata
+  could still report a false kill for the keep-right mutant.
+  A `??` operand replacement now stays eligible for schemata
+  and weak probing only when the kept operand's static type is
+  identical to the whole expression's *and* the operand —
+  under any parentheses — is an intrinsically-typed shape: an
+  identifier, a member access, an invocation, an index, `this`
+  or `super`. Everything else is judged by the classic path.
+  The judging-semantics cache version is bumped to 2, so
+  verdicts recorded under the enumeration rules are discarded
+  on load.
+- Fixed: **`ReturnValue` proposes `null` for a nullable
+  `FutureOr` return** (`FutureOr<int>? f() { return 1; }`):
+  the declared type's own `?` suffix is now checked before
+  `FutureOr` is unwrapped. A bare `FutureOr<int>` still gets
+  no `null` mutant, and the extension-type behaviour above is
+  unchanged.
+
 ## 0.8.0 (2026-12-02)
 
 Mutator expansion: removal and return-value mutators,

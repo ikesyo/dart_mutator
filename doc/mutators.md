@@ -168,30 +168,39 @@ Two proof subtleties:
 - A `NullCoalesce` operand replacement whose kept operand may
   not keep its type as a standalone replacement is not just
   unproven — it is also *routed differently*: only the classic
-  path judges it (see the eligibility table). Three shapes
-  count as type-changing. (1) The kept operand's static type is
-  not proven identical to the whole expression's. (2) The kept
-  operand is — under any parentheses — a collection literal or
-  a function literal: those take their type from context, and
-  inside the `??` the context is the combined type
-  (`(xs ?? []).runtimeType` is `List<int>` for a `List<int>?`),
-  while standalone the same literal re-infers, or infers
-  nothing (`[]` alone is `List<dynamic>`); comparing static
-  types inside the original AST cannot prove such a literal
-  keeps its type after the swap. (3) An integer literal the
-  `??` itself coerced to double (because the other operand is
-  double), parenthesised or not: its static type reads `double`
-  inside the `??`, but standalone — in the classic mutant or a
-  schemata branch — it is an `int` again. The schemata
-  conditional is typed by its combined branches, so member
-  dispatch on its result can differ from the classic mutant's;
-  and a weak probe compares values inside the original program,
-  where the swap is not faithfully observable. Mutants that do
-  stay probe-eligible are protected by the probe's infection
-  test, which counts a runtime-type difference as infection
-  (`1 == 1.0` is not observational equality — a test may assert
-  `is int`) and, for doubles, a sign difference (`-0.0 == 0.0`,
-  but `isNegative` can tell them apart).
+  path judges it (see the eligibility table). The routing rule
+  is a whitelist, not an enumeration of dangerous shapes. A
+  kept operand stays eligible for schemata and weak probing
+  only when its static type is proven identical to the whole
+  expression's *and* the operand — under any parentheses — is
+  an intrinsically-typed shape: an identifier, a member
+  access, an invocation, an index, `this` or `super`. Those
+  shapes take their type from the declaration they denote, so
+  the type read inside the original AST is the type the
+  standalone replacement carries. Everything else is
+  type-changing, because contextual typing cannot be
+  disproven for composite operands: an integer literal the
+  `??` coerced to `double` is an `int` again standalone; a
+  collection literal re-infers without the `??`'s combined
+  type (`(xs ?? []).runtimeType` is `List<int>` in place,
+  `List<dynamic>` standalone); a conditional's branches
+  inherit the other operand's type one level down
+  (`(1.0 ?? (flag ? 2 : 3))` types the conditional `double`
+  in place, `int` standalone). An earlier version enumerated
+  the dangerous shapes — type mismatch, collection/function
+  literals, coerced integer literals — and the conditional
+  case slipped through it, reproducing the schemata false
+  kill one expression deeper; the whitelist closes the class
+  by construction. The schemata conditional is typed by its
+  combined branches, so member dispatch on its result can
+  differ from the classic mutant's; and a weak probe compares
+  values inside the original program, where the swap is not
+  faithfully observable. Mutants that do stay probe-eligible
+  are protected by the probe's infection test, which counts a
+  runtime-type difference as infection (`1 == 1.0` is not
+  observational equality — a test may assert `is int`) and,
+  for doubles, a sign difference (`-0.0 == 0.0`, but
+  `isNegative` can tell them apart).
 
 Nothing else is skipped. Heuristic equivalences (for example
 `return await e` outside a `try`) are treated as normal mutants,

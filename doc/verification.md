@@ -761,6 +761,64 @@ fixed, each with a regression test):
 - Regression: full tool suite **216/216** (202 pre-existing +
   14 new), `dart analyze` clean, `example_plugin` 4/4.
 
+### 2026-12-02 (v0.8.0 final review fixes, Dart SDK 3.13.3, the development machine)
+
+Final confirmation fixes, from a confirmation review of the
+re-review fixes above (6 of 7 findings confirmed resolved;
+2 items remained, both fixed, each with a regression test):
+
+- **Type-changing `??` detection is now a whitelist.** The
+  generalised detection still enumerated dangerous operand
+  shapes, and a conditional operand slipped through it:
+  `(1.0 ?? (flag ? 2 : 3))` types the conditional `double`
+  inside the `??` — its branches inherit the other operand's
+  context one level down — so its static type reads identical
+  to the whole expression's, while the standalone replacement
+  is `int`-typed again and schemata combined it with the
+  double branch and reported a false kill. The rule is
+  inverted: a keep-left/keep-right mutant stays eligible for
+  schemata and weak probing only when the kept operand's
+  static type is identical to the whole expression's *and*
+  the operand — under any parentheses — is an
+  intrinsically-typed shape (identifier, member access,
+  invocation, index, `this`, `super`). Everything else is
+  flagged type-changing and judged classically. The
+  equivalence-proof logic is unchanged. Asserted at
+  generation level (conditional operand flagged; identifier /
+  property / invocation operands with identical types stay
+  eligible) and end-to-end on the reviewer's dispatch fixture
+  (`(1.0 ?? (flag ? 2 : 3)).ok` is Survived with origin
+  `classic` under `--schemata`, matching the classic verdict).
+  The judging-semantics cache version is bumped to 2: the
+  routing change alters judging semantics, so verdicts
+  recorded under the enumeration rules are discarded on load.
+  One existing fixture was adjusted: the equivalence coverage
+  test's fixture relied on a literal keep-right mutant being
+  probed to keep coverage collection non-vacuous; it now also
+  carries an identifier-operand `??` whose keep-right mutant
+  stays probe-eligible.
+- **`ReturnValue` null for a nullable `FutureOr`.** The
+  assignability check now reads the declared type's own
+  nullability before unwrapping `FutureOr`, so
+  `FutureOr<int>? f() { return 1; }` emits its `null` mutant;
+  a bare `FutureOr<int>` still emits none, and the
+  extension-type behaviour is unchanged (`E(int? v)` none,
+  `E?` and `T?` still qualify, bare `T` still does not).
+- Example ground truth (classic, cold cache): **unchanged —
+  68 mutants, 64 killed / 3 survived / 1 CompileError, score
+  95.5%**, 0 reused.
+- pub_semver spot check (fresh copy of pub_semver 2.2.1,
+  classic, cold cache): **429 mutants — 307 killed /
+  48 survived / 74 CompileError, score 86.5%**, identical in
+  total and in per-kind breakdown to the previous trials
+  (`ReturnValue` 66, `StatementRemoval` 16, `CallRemoval` 5,
+  `NullCoalesce` 4, `NullAssertionRemoval` 21): the routing
+  change does not affect classic generation or verdicts, as
+  required. The lib/test trees verified byte-identical to the
+  pristine package afterwards.
+- Regression: full tool suite **219/219** (216 pre-existing +
+  3 new), `dart analyze` clean, `example_plugin` 4/4.
+
 ## Layout
 
 ```
